@@ -1,12 +1,13 @@
 # Sleep Compass
 
-Sleep Compass is a self-hosted, cross-device sleep dashboard. It imports iPhone Health sleep data via Health Auto Export and Google Drive, then displays it on the web and Android. The project focuses on sync visibility, missing-data explanations, configurable sleep-day boundaries, sleep stage visualization, and gentle self-monitoring insights rather than medical diagnosis.
+Sleep Compass is a self-hosted, cross-device sleep dashboard. The current private Web deployment synchronizes sleep and related metrics through the Withings API. The previous iPhone Health / Health Auto Export / Google Drive import path remains available for comparison and rollback. The project focuses on sync visibility, missing-data explanations, configurable sleep-day boundaries, sleep stage visualization, and gentle self-monitoring insights rather than medical diagnosis.
 
 Current web features include month-based sleep views, timeline and split-sleep summaries, REM/Core/Deep sleep stage display when source data provides it, data diagnosis, sync status visibility, and a consolidated data import / sleep source settings screen.
 
 The Web application is local-first and does not use Firebase, Firebase Authentication, Firebase Hosting, or the legacy Cloud API. The production Web build reads from the local API through the same-origin `/api` path. Android-specific Firebase/Cloud compatibility is maintained as a separate mobile boundary.
 
-For the scheduled Google Drive sync setup, see [O-10 Drive Auto Sync](docs/o10-drive-auto-sync.md).
+For the current Withings deployment, see [O-16E acceptance and operations](docs/o16e-production-acceptance.md) and [O-16D continuous sync](docs/o16d-continuous-sync.md).
+For the previous scheduled Google Drive sync setup, see [O-10 Drive Auto Sync](docs/o10-drive-auto-sync.md).
 For the consolidated data import and sleep source settings screen, see [O-11 Data Import Screen Consolidation](docs/o11-data-import-screen-consolidation.md).
 For Tailscale URL coexistence and future URL changes, see [O-14 Tailscale URL Coexistence](docs/o14-tailscale-url-coexistence.md).
 For the planned Cloudflare and N100 Linux Live USB migration, see [O-15 Cloudflare / Live USB Migration Plan](docs/o15-cloudflare-live-usb-migration.md).
@@ -17,7 +18,7 @@ For the deferred N100-to-Mac mini migration, start with [Mac mini Migration Hand
 
 For a production build behind a private access gateway, run `npm run build` and then
 `npm run serve:production` alongside `npm run server`. The production Web server binds
-only to `127.0.0.1:5180`, serves `dist`, and forwards same-origin `/api` requests to
+only to the loopback addresses `127.0.0.1:5180` and `[::1]:5180`, serves `dist`, and forwards same-origin `/api` requests to
 `127.0.0.1:8787`. Set `SLEEP_COMPASS_WEB_PORT` if port 5180 is unavailable. Port
 4173 is reserved for Moonlight Bamboo!! on this host. For domain-free remote
 access, the Cloudflare Worker in `cloudflare/worker.mjs` uses a Workers VPC
@@ -52,7 +53,25 @@ tailscale serve --bg --https=8443 http://127.0.0.1:5173
 
 The default HTTPS endpoint, `https://leto.taile04360.ts.net/`, serves Moonlight Bamboo!! on port `4173`. Keep that mapping when configuring Sleep Compass. Both endpoints are accessible only within the tailnet. Browser preferences stored under the previous URL need to be configured again at the new URL; server-side sleep data is shared with the existing local runtime.
 
-### Windows local runtime
+### Current Windows production runtime
+
+The API, production Web server, Cloudflare Tunnel and Withings sync each have a
+logon task. Withings synchronization runs every ten minutes while this PC is on
+and the owner is logged in. Existing credentials are stored only under ignored
+`runtime-secrets`; raw health data and rollback snapshots remain under ignored
+`server-data` / `processed-data`.
+
+```powershell
+npm run withings:sync-status
+```
+
+The current API task is installed with `scripts/install-local-api-task.ps1`;
+the sync task uses `scripts/install-withings-sync-task.ps1`. For setup on a new
+machine, follow the authorization and coverage checks in the O-16 documents
+before activating Withings. Do not replace the existing production task with
+the development API/Vite task below.
+
+### Development API/Vite runtime
 
 Register the local runtime to start at Windows logon:
 

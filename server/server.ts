@@ -1,4 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http'
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { loadHealthImportConfig } from './config.ts'
 import { loadHealthStore, loadHealthStoreWithStatus } from './healthStore.ts'
 import { createHealthExportWatcher } from './watchHealthExports.ts'
@@ -7,11 +10,12 @@ import {
   filterProcessedRecords,
   filterProcessedSleepHealthContext,
   getSleepDayKeyForRecord,
-  loadLatestProcessedData,
+  loadLatestProcessedData as loadAppleProcessedData,
   parseProcessedDataQuery,
   type ProcessedDataQuery,
   type ProcessedDataRange,
 } from './processedData.ts'
+import { loadSelectedData, withingsRuntimeStatus } from './withings/runtime.ts'
 import { publishLocalProcessedData } from './localProcessedData.ts'
 import {
   assessProcessedDataFreshness,
@@ -20,6 +24,10 @@ import {
 } from './rawDataStatus.ts'
 
 const config = loadHealthImportConfig()
+const selectionPath = join(config.dataDir, 'withings', 'source-selection.json')
+const withingsAtStartup = existsSync(selectionPath) && JSON.parse(readFileSync(selectionPath, 'utf8')).provider === 'withings'
+if (withingsAtStartup) config.watchEnabled = false
+const loadLatestProcessedData = (root: string) => loadSelectedData(root, config.dataDir)
 let rawStatusCache: RawJsonFilesStatus | null = null
 let rawStatusError: string | null = null
 let publicationPromise: Promise<unknown> | null = null
@@ -48,10 +56,10 @@ if (config.watchEnabled) {
   }
 }
 
-const rawStatusTimer = setInterval(() => {
+const rawStatusTimer = withingsAtStartup ? null : setInterval(() => {
   void refreshRawStatus()
 }, 60_000)
-void refreshRawStatus()
+if (!withingsAtStartup) void refreshRawStatus()
 
 const server = createServer(async (request, response) => {
   response.setHeader('Access-Control-Allow-Origin', '*')
@@ -150,6 +158,7 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'GET' && url.pathname === '/api/import-status') {
       const processed = await loadLatestProcessedData(config.processedDataDir)
+      if (processed?.provider === 'withings') { sendJson(response, withingsRuntimeStatus(processed)); return }
       const compact = url.searchParams.get('compact') === '1'
       // The compact polling path only needs legacy state when no completed
       // processed snapshot is available. Avoid rereading the large legacy
@@ -222,6 +231,14 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && url.pathname === '/api/rescan') {
+      const selected = await loadLatestProcessedData(config.processedDataDir)
+      if (selected?.provider === 'withings') {
+        const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/withings-sync.ts'], { cwd: process.cwd(), windowsHide: true, detached: true, stdio: 'ignore' })
+        child.on('error', () => { /* the next status poll still exposes the last successful sync */ })
+        child.unref()
+        sendJson(response, { provider: 'withings', state: 'sync-requested' }, 202)
+        return
+      }
       const status = await watcher.rescan()
       try {
         const processedData = await publishProcessedData()
@@ -308,6 +325,7 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'GET' && url.pathname === '/api/drive-sync-status') {
       const processed = await loadLatestProcessedData(config.processedDataDir)
+      if (processed?.provider === 'withings') { sendJson(response, withingsRuntimeStatus(processed)); return }
       const raw = await getRawStatus()
       const freshness = assessProcessedDataFreshness(raw, processed, rawStatusError)
       sendJson(response, {
@@ -360,7 +378,7 @@ process.on('SIGTERM', () => {
 })
 
 async function shutdown() {
-  clearInterval(rawStatusTimer)
+  if (rawStatusTimer) clearInterval(rawStatusTimer)
   await watcher.stop()
   server.close(() => {
     process.exit(0)
@@ -427,7 +445,7 @@ function getLatestSleepDay(processed: Awaited<ReturnType<typeof loadLatestProces
 }
 
 async function reconcileProcessedData(): Promise<void> {
-  const processed = await loadLatestProcessedData(config.processedDataDir).catch(() => null)
+  const processed = await loadAppleProcessedData(config.processedDataDir).catch(() => null)
   const raw = await refreshRawStatus()
 
   if (!processed || raw.fileCount !== processed.inputFiles.length) {
@@ -472,6 +490,10 @@ async function getRawStatus(): Promise<RawJsonFilesStatus> {
 
 async function buildRuntimeHealth() {
   const processed = await loadLatestProcessedData(config.processedDataDir).catch(() => null)
+  if (processed?.provider === 'withings') {
+    const state = withingsRuntimeStatus(processed)
+    return { status: state.processedDataFreshness === 'fresh' ? 'healthy' : 'degraded', checkedAt: new Date().toISOString(), data: state }
+  }
   const raw = await getRawStatus()
   const freshness = assessProcessedDataFreshness(raw, processed, rawStatusError)
   const watcherHealthy = !config.watchEnabled || (watcher.status.isWatching && !watcher.status.lastError)

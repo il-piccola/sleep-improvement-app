@@ -155,9 +155,26 @@ async function testSnapshotCacheSwitchesOnlyOnCompletedSnapshot(): Promise<void>
   }
 }
 
+function testSyncMetadataRefreshRetainsSleepDayIndex(): void {
+  const runtime = makeRuntime()
+  let startReads = 0
+  const firstStart = runtime.records[0].start
+  Object.defineProperty(runtime.records[0], 'start', { get: () => { startReads++; return firstStart } })
+  const query = { month: '2026-06', days: null, boundaryHour: 18 }
+  const first = filterProcessedRecords(runtime, query)
+  assert.ok(startReads > 0)
+  startReads = 0
+  const second = filterProcessedRecords({ ...runtime, syncStatus: { state: 'running' } }, query)
+  assert.deepEqual(second, first)
+  assert.equal(startReads, 0, 'fresh sync metadata must reuse the immutable record index')
+  filterProcessedRecords({ ...runtime, records: [...runtime.records] }, query)
+  assert.ok(startReads > 0, 'new snapshot records need a new index')
+}
+
 testQueryValidation()
 testDaysAndMonthFiltering()
 testCustomBoundaryKeepsBoundaryRecords()
 testContextFiltering()
+testSyncMetadataRefreshRetainsSleepDayIndex()
 await testSnapshotCacheSwitchesOnlyOnCompletedSnapshot()
 console.log('server processed-data scope tests passed')

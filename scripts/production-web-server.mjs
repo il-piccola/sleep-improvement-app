@@ -17,6 +17,28 @@ const contentTypes = new Map([
   ['.woff2', 'font/woff2'],
 ])
 
+export async function listenProductionWebServers({ distDir, apiPort = 8787, webPort = 5180 }) {
+  const servers = []
+  try {
+    for (const host of ['127.0.0.1', '::1']) {
+      const server = await createProductionWebServer({ distDir, apiPort })
+      servers.push(server)
+      await new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen({ port: webPort, host, ipv6Only: host === '::1' }, () => {
+          server.removeListener('error', reject)
+          resolve()
+        })
+      })
+      webPort = server.address().port
+    }
+    return servers
+  } catch (error) {
+    await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))))
+    throw error
+  }
+}
+
 export async function createProductionWebServer({ distDir, apiPort = 8787 }) {
   const root = await realpath(distDir)
   const indexPath = join(root, 'index.html')

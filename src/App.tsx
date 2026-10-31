@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import './App.css'
+import { describeWithingsSync, type WithingsSyncStatus } from './lib/status/withingsSyncStatus'
 import sampleSleepData from './sample/anonymized-sleep-records.json'
 import { HealthAutoExportImportPanel } from './components/HealthAutoExportImportPanel'
 import { PrintLayoutPreview } from './components/PrintLayoutPreview'
@@ -91,7 +92,8 @@ type SleepDataFile = {
   warnings: string[]
 }
 
-type LocalImportStatus = {
+type LocalImportStatus = WithingsSyncStatus & {
+  syncRequested?: boolean
   connected: boolean
   dataVersion?: string | null
   generatedAt?: string | null
@@ -193,7 +195,12 @@ type TrendComparison = {
   totalSleepDiffMinutes: number
 }
 
-type DriveSyncStatusPayload = {
+type DriveSyncStatusPayload = WithingsSyncStatus & {
+  provider?: 'withings' | 'apple_health'
+  pendingDays?: number
+  backfillRemainingDays?: number
+  processedAt?: string
+  requiresReauthorization?: boolean
   lastSyncAt: string | null
   lastStatus: 'normal' | 'needs_attention' | 'not_synced'
   processedDriveFileCount: number
@@ -267,6 +274,7 @@ function App() {
   const [printReport, setPrintReport] = useState<{ kind: PrintReportKind; mode: PrintMode; outputAt: string } | null>(null)
   const scopedDataCacheRef = useRef(new Map<string, ScopedSleepData>())
   const scopedDataRequestsRef = useRef(new Map<string, Promise<ScopedSleepData>>())
+  const [rangeLoadStatus, setRangeLoadStatus] = useState<Record<string, { isLoading: boolean; error?: string | null }>>({})
   const snapshotIdRef = useRef<string | null>(null)
   const hasSnapshotIdRef = useRef(false)
 
@@ -344,6 +352,7 @@ function App() {
     const cached = scopedDataCacheRef.current.get(cacheKey)
     const snapshotMatches = expectedSnapshotId === undefined || cached?.snapshotId === expectedSnapshotId
     if (!force && cached && snapshotMatches) {
+      setRangeLoadStatus(current => ({ ...current, [cacheKey]: { isLoading: false, error: null } }))
       if (range.kind === 'days') {
         setSleepHealthContext(cached.sleepHealthContext)
       }
@@ -361,6 +370,7 @@ function App() {
     if (range.kind === 'days') {
       setSleepHealthContext((current) => ({ ...current, loading: true, error: null }))
     }
+    setRangeLoadStatus(current => ({ ...current, [cacheKey]: { isLoading: true, error: null } }))
 
     const request = fetchScopedServerData(range)
       .then((result) => {
@@ -382,6 +392,7 @@ function App() {
         }
         const entry = { ...result, snapshotId: resolvedSnapshotId }
         scopedDataCacheRef.current.set(cacheKey, entry)
+        setRangeLoadStatus(current => ({ ...current, [cacheKey]: { isLoading: false, error: null } }))
 
         if (!hasSnapshotIdRef.current) {
           hasSnapshotIdRef.current = true
@@ -395,7 +406,7 @@ function App() {
         setSleepData((current) => ({
           ...current,
           generatedAt: entry.generatedAt ?? current.generatedAt,
-          sourceKind: 'health_auto_export_json',
+          sourceKind: entry.records.length > 0 && entry.records.every(record => record.sourceFormat === 'withings_api') ? 'withings_api' : 'health_auto_export_json',
           records: mergeScopedRecords(scopedDataCacheRef.current, snapshotIdRef.current, hasSnapshotIdRef.current),
           warnings: mergeScopedWarnings(scopedDataCacheRef.current, snapshotIdRef.current, hasSnapshotIdRef.current),
         }))
@@ -404,6 +415,7 @@ function App() {
       })
       .catch((error) => {
         const message = error instanceof Error ? error.message : '睡眠データを取得できませんでした。'
+        setRangeLoadStatus(current => ({ ...current, [cacheKey]: { isLoading: false, error: message } }))
         if (range.kind === 'days' && !message.includes('古い応答を破棄')) {
           setSleepHealthContext({
             days: [],
@@ -440,7 +452,9 @@ function App() {
 
       const nextSnapshotId = result.snapshotId
       const snapshotChanged = !hasSnapshotIdRef.current || snapshotIdRef.current !== nextSnapshotId
-      if (!snapshotChanged) {
+      const activeCached = scopedDataCacheRef.current.get(getSleepDataRangeKey(activeDataRange))
+      // A transient month request failure must recover even when no new snapshot arrives.
+      if (!snapshotChanged && activeCached?.snapshotId === nextSnapshotId) {
         return
       }
 
@@ -543,10 +557,7 @@ function App() {
     sourcePreferences,
     timelineView,
   ])
-  const monthTimelineStatus = {
-    error: null,
-    isLoading: false,
-  }
+  const monthTimelineStatus = rangeLoadStatus[getSleepDataRangeKey({ kind: 'month', month: selectedTimelineMonth, boundaryHour: config.sleepDayBoundaryHour })] ?? { isLoading: true }
   const handleTimelineMonthChange = (month: string) => {
     setTimelineMonth(normalizeMonthInput(month))
     setTimelineMonthPinned(true)
@@ -554,6 +565,10 @@ function App() {
   const handleLocalRescan = async () => {
     const status = await requestLocalRescan()
     setLocalImportStatus(status)
+    if (!status.connected || status.syncRequested) {
+      setFileStatus(status.syncRequested ? 'Withings同期を受け付けました。完了後に表示を自動更新します。' : '同期を開始できませんでした。接続状態を確認してください。')
+      return
+    }
     const nextSnapshotId = status.snapshotId ?? status.processedDataSnapshotId ?? null
     hasSnapshotIdRef.current = true
     snapshotIdRef.current = nextSnapshotId
@@ -706,6 +721,7 @@ function App() {
 
       {activeScreen === 'import' && (
         <FileImport
+          provider={localImportStatus.provider}
           details={analysis.sourceDetails}
           fileStatus={fileStatus}
           onHealthAutoExportImported={(result) => {
@@ -935,6 +951,7 @@ async function requestLocalRescan(): Promise<LocalImportStatus> {
     if (!response.ok) {
       throw new Error('再スキャンに失敗しました。')
     }
+    if (response.status === 202) return { ...await fetchImportStatus(true), syncRequested: true, syncState: 'running' }
 
     const payload = (await response.json()) as Omit<LocalImportStatus, 'connected'> & {
       processedData?: { snapshotId?: string | null } | null
@@ -1007,7 +1024,7 @@ function DataDiagnosis({
       <PageHeader
         eyebrow="データ診断"
         title="同期とデータの状態を確認する"
-        description="Google Drive同期、取り込み状況、睡眠データの見やすさを確認します。細かい処理ログは詳細表示にまとめています。"
+        description="データ同期、取り込み状況、睡眠データの見やすさを確認します。細かい処理ログは詳細表示にまとめています。"
       />
       <div className="diagnosis-view-tabs" aria-label="データ診断の表示切り替え">
         <button
@@ -1060,11 +1077,11 @@ function DataDiagnosis({
                 value={formatDateTime(latestSleepRecordAt)}
               />
               <StatusRow
-                label="最新Driveファイル"
+                label="最新の取得元"
                 value={driveSyncStatus?.latestFileName ?? '未取得'}
               />
               <StatusRow
-                label="Driveファイル更新"
+                label="取得元の更新"
                 value={formatDateTime(driveSyncStatus?.latestFileModifiedTime ?? undefined)}
               />
               <StatusRow label="表示ルール" value={sleepDayStatus.boundaryNotice} />
@@ -1079,10 +1096,10 @@ function DataDiagnosis({
             targetSleepDayKey={latestSleepDayKey ?? '現在の睡眠日'}
           />
           <DriveSyncStatusCard driveSyncStatus={driveSyncStatus} />
-          <HealthAutoExportGuidePanel />
+          {driveSyncStatus?.provider !== 'withings' && <HealthAutoExportGuidePanel />}
           <Panel title="この画面の見方">
             <p className="muted">
-              この画面では、取り込み状況・睡眠日ごとのデータ有無・Health Auto Exportの出力目安を確認できます。
+              この画面では、同期状況と睡眠日ごとのデータ有無を確認できます。
             </p>
             <ul className="plain-list">
               <li>「表示と取り込み」は、画面に出ている睡眠日と最新データの到達状況を確認する欄です。</li>
@@ -1338,7 +1355,7 @@ function TodaySleep({
             <p>
               {latestSummary && latestMetrics
                 ? `直近の記録は${formatMinutes(latestSummary.totalSleepMinutes)}、睡眠回数は${latestSummary.blockCount}回です。`
-                : 'Google Drive同期後に、直近の睡眠日がここに表示されます。'}
+                : 'データ同期後に、直近の睡眠日がここに表示されます。'}
             </p>
           </article>
           <DriveSyncMiniCard driveSyncStatus={driveSyncStatus} />
@@ -1349,15 +1366,15 @@ function TodaySleep({
           <div className="next-step-grid">
             <div>
               <strong>データ診断を見る</strong>
-              <span>Google Drive同期と取り込み状態を確認します。</span>
+              <span>データ同期と取り込み状態を確認します。</span>
             </div>
             <div>
               <strong>直近7日の睡眠を見る</strong>
               <span>タイムラインで最近の睡眠の形を確認します。</span>
             </div>
             <div>
-              <strong>Health Auto Exportを確認</strong>
-              <span>iPhone側の出力とDrive保存先を見ます。</span>
+              <strong>{driveSyncStatus?.provider === 'withings' ? 'Withingsアプリを確認' : 'Health Auto Exportを確認'}</strong>
+              <span>{driveSyncStatus?.provider === 'withings' ? '測定機器からアプリへの同期を確認します。' : 'iPhone側の出力とDrive保存先を見ます。'}</span>
             </div>
           </div>
         </section>
@@ -1602,12 +1619,12 @@ function DriveSyncMiniCard({
 
   return (
     <article className={`drive-sync-mini ${needsAttention ? 'warning' : 'normal'}`}>
-      <span>Google Drive同期</span>
+      <span>{driveSyncStatus?.provider === 'withings' ? 'Withings同期' : 'Google Drive同期'}</span>
       <strong>
         {isNormal
           ? '正常に同期されています'
           : needsAttention
-            ? '確認が必要なファイルがあります'
+            ? '同期状態の確認が必要です'
             : '同期状態を確認中です'}
       </strong>
       <div className="drive-sync-mini-grid">
@@ -1620,8 +1637,8 @@ function DriveSyncMiniCard({
           value={`${driveSyncStatus?.lastFailedFiles ?? 0}件`}
         />
         <MiniFact
-          label="処理済み"
-          value={`${driveSyncStatus?.processedDriveFileCount ?? 0}件`}
+          label={driveSyncStatus?.provider === 'withings' ? '未取得の履歴' : '処理済み'}
+          value={driveSyncStatus?.provider === 'withings' ? `${driveSyncStatus.backfillRemainingDays ?? 0}日` : `${driveSyncStatus?.processedDriveFileCount ?? 0}件`}
         />
       </div>
       <p>詳細はデータ診断タブで確認できます。</p>
@@ -1668,8 +1685,8 @@ function SleepImportStateCard({
         <strong>{sleepDayDisplayStatus.isCurrentSleepDayWaiting ? '最新の睡眠日を表示中' : '現在の睡眠日を表示中'}</strong>
       </div>
       <div className="sleep-import-state-grid">
-        <MiniFact label="最終Drive同期" value={formatDateTime(lastSync)} />
-        <MiniFact label="最新Driveファイル" value={latestFile} />
+        <MiniFact label="最終同期" value={formatDateTime(lastSync)} />
+        <MiniFact label="最新の取得元" value={latestFile} />
         <MiniFact label="最新睡眠レコード" value={formatDateTime(latestSleepRecordAt)} />
         <MiniFact label="最新睡眠日" value={latestSummary?.sleepDayKey ?? 'まだありません'} />
         <MiniFact label="現在の睡眠日" value={currentSleepDayText} />
@@ -1862,6 +1879,21 @@ function DriveSyncStatusCard({
 }: {
   driveSyncStatus: DriveSyncStatusPayload | null
 }) {
+  if (driveSyncStatus?.provider === 'withings') {
+    const presentation = describeWithingsSync(driveSyncStatus)
+    return <Panel title="Withings同期">
+      <div className="diagnosis-list">
+        <StatusRow label="同期状態" value={presentation.label} />
+        <StatusRow label="最終取得" value={formatDateTime(driveSyncStatus.lastSyncAt ?? undefined)} />
+        <StatusRow label="処理完了" value={formatDateTime(driveSyncStatus.processedAt)} />
+        <StatusRow label="未取得の履歴" value={`${driveSyncStatus.backfillRemainingDays ?? 0}日`} />
+        <StatusRow label="処理中" value={`${driveSyncStatus.pendingDays ?? 0}日`} />
+        <StatusRow label="本人認可" value={driveSyncStatus.requiresReauthorization ? '再接続が必要です' : '接続済み'} />
+      </div>
+      <p>{presentation.detail}</p>
+      <p>このPCの稼働・ログオン中に10分間隔で同期します。HRVはWithings SDNN1（60秒窓）です。</p>
+    </Panel>
+  }
   const label =
     driveSyncStatus?.lastStatus === 'normal'
       ? '正常に同期されています'
@@ -1980,6 +2012,17 @@ function AutoImportStatusPanel({
   localImportStatus: LocalImportStatus
   onRescan: () => Promise<void>
 }) {
+  if (localImportStatus.provider === 'withings') {
+    const presentation = describeWithingsSync(localImportStatus)
+    return <section className="today-actions-panel import-status-panel">
+      <div className="section-head-row">
+        <h2>Withings同期</h2>
+        <button className="secondary-button" onClick={() => void onRescan()} type="button">今すぐ同期</button>
+      </div>
+      <p>{presentation.label}</p>
+      <p>{presentation.detail}</p>
+    </section>
+  }
   return (
     <section className="today-actions-panel import-status-panel">
       <div className="section-head-row">
@@ -2091,8 +2134,8 @@ function SleepTimeline({
           value={selectedMonth}
         />
         <EmptyState
-          title={`${formatMonthLabel(selectedMonth)}の睡眠データはまだありません`}
-          description="Google Drive同期またはファイル読み込みが完了すると、日ごとの24時間バーがここに並びます。データ診断タブで同期状態を確認できます。"
+          title={monthStatus.isLoading ? `${formatMonthLabel(selectedMonth)}を読み込み中です` : monthStatus.error ? 'この月のデータを取得できませんでした' : `${formatMonthLabel(selectedMonth)}の睡眠データはまだありません`}
+          description={monthStatus.error ? '通信状態を確認して自動で再試行します。保存済みの履歴は削除されていません。' : 'データ同期またはファイル読み込みが完了すると、日ごとの24時間バーがここに並びます。データ診断タブで同期状態を確認できます。'}
           actionLabel="データ診断で同期状態を確認"
           illustrationSrc={sleepTimelineClock}
         />
@@ -2226,8 +2269,8 @@ function FragmentationDetail({
       />
       {summaries.length === 0 && (
         <EmptyState
-          title={`${formatMonthLabel(selectedMonth)}の分割睡眠データはまだありません`}
-          description="データが届くと、睡眠が何回に分かれたか、主睡眠候補と短い睡眠の関係をここに表示します。"
+          title={monthStatus.isLoading ? `${formatMonthLabel(selectedMonth)}を読み込み中です` : monthStatus.error ? 'この月のデータを取得できませんでした' : `${formatMonthLabel(selectedMonth)}の分割睡眠データはまだありません`}
+          description={monthStatus.error ? '通信状態を確認して自動で再試行します。保存済みの履歴は削除されていません。' : 'データが届くと、睡眠が何回に分かれたか、主睡眠候補と短い睡眠の関係をここに表示します。'}
           actionLabel="データ診断で同期状態を確認"
           illustrationSrc={sleepSplitClouds}
         />
@@ -2738,6 +2781,7 @@ function SourceSettings({
 }
 
 function FileImport({
+  provider,
   details,
   fileStatus,
   onHealthAutoExportImported,
@@ -2747,6 +2791,7 @@ function FileImport({
   onUseSample,
   preferences,
 }: {
+  provider?: string
   details: SleepSourceDetail[]
   fileStatus: string
   onHealthAutoExportImported: Parameters<typeof HealthAutoExportImportPanel>[0]['onImported']
@@ -2761,11 +2806,11 @@ function FileImport({
       <PageHeader
         eyebrow="データ取り込み"
         title="取り込みと睡眠ソースを確認する"
-        description="通常運用はローカル取り込みサーバーがGoogle Driveの同期フォルダを監視します。手動確認と、表示に使う睡眠ソースの設定をここで確認できます。"
+        description="通常運用では設定済みの取得元から自動同期します。手動確認と、表示に使う睡眠ソースの設定をここで確認できます。"
       />
       <SectionIntro
-        title="通常はローカル自動取り込みで十分です"
-        description="Health Auto ExportがGoogle Driveの同期フォルダへ保存したJSONは、ローカル取り込みサーバーが取得します。ここでファイルを選ぶ必要があるのは、手元のファイルを確認したい時だけです。"
+        title={provider === 'withings' ? '通常はWithingsから自動同期します' : '通常はローカル自動取り込みで十分です'}
+        description={provider === 'withings' ? '保存済みの履歴と今後のデータはWithings APIから取得します。下のファイル読み込みは手動確認用です。' : 'Health Auto ExportがGoogle Driveの同期フォルダへ保存したJSONは、ローカル取り込みサーバーが取得します。ここでファイルを選ぶ必要があるのは、手元のファイルを確認したい時だけです。'}
       />
       <HealthAutoExportImportPanel
         onImported={onHealthAutoExportImported}
@@ -2977,14 +3022,7 @@ function MonthSelector({
         <button onClick={() => onChange(previousMonth)} type="button">
           前月
         </button>
-        <input
-          aria-label="表示する年月"
-          max="9999-12"
-          min="2000-01"
-          onChange={(event) => onChange(event.target.value)}
-          type="month"
-          value={value}
-        />
+        <MonthJumpForm key={value} value={value} onChange={onChange} />
         <button onClick={() => onChange(nextMonth)} type="button">
           翌月
         </button>
@@ -2995,6 +3033,35 @@ function MonthSelector({
         )}
       </div>
     </section>
+  )
+}
+
+function MonthJumpForm({ value, onChange }: { value: string; onChange: (month: string) => void }) {
+  const [year, setYear] = useState(value.slice(0, 4))
+  const [month, setMonth] = useState(value.slice(5, 7))
+
+  return (
+    <form className="month-jump" aria-label="年月を指定して移動" onSubmit={(event) => {
+      event.preventDefault()
+      const selectedYear = Number(year)
+      if (!Number.isInteger(selectedYear) || selectedYear < 2000 || selectedYear > 9999) return
+      onChange(`${selectedYear}-${month}`)
+    }}>
+      <label>
+        <span>年</span>
+        <input aria-label="移動先の年" type="number" inputMode="numeric" min="2000" max="9999" step="1" required
+          value={year} onChange={(event) => setYear(event.target.value)} />
+      </label>
+      <label>
+        <span>月</span>
+        <select aria-label="移動先の月" value={month} onChange={(event) => setMonth(event.target.value)}>
+          {Array.from({ length: 12 }, (_, index) => (
+            <option key={index + 1} value={String(index + 1).padStart(2, '0')}>{index + 1}月</option>
+          ))}
+        </select>
+      </label>
+      <button type="submit">移動</button>
+    </form>
   )
 }
 
@@ -3500,6 +3567,7 @@ function getCompactSyncStatus(
   localImportStatus: LocalImportStatus,
   importedAt?: string,
 ): { detail: string; label: string; tone: 'ok' | 'caution' | 'offline' } {
+  if (localImportStatus.connected && localImportStatus.provider === 'withings') return describeWithingsSync(localImportStatus)
   if (localImportStatus.connected && localImportStatus.isWatching) {
     return {
       detail: localImportStatus.lastProcessedFileName ?? '監視中',

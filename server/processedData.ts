@@ -16,6 +16,8 @@ import {
 } from '../processor/time.ts'
 
 export type ProcessedDataRuntime = {
+  provider?: 'withings'
+  syncStatus?: Record<string, unknown>
   snapshotId: string
   generatedAt: string
   processorVersion: string
@@ -68,7 +70,28 @@ type RuntimeCacheEntry = {
 
 const runtimeCache = new Map<string, RuntimeCacheEntry>()
 const runtimeLoadPromises = new Map<string, Promise<ProcessedDataRuntime | null>>()
-const recordSleepDayCache = new WeakMap<ProcessedDataRuntime, Map<number, Array<string | null>>>()
+const committedLoadPromises = new Map<string, Promise<ProcessedDataRuntime>>()
+// Withings adds fresh sync metadata in a new runtime wrapper on every request.
+// Cache by the immutable records, so metadata polling does not discard this index.
+const recordSleepDayCache = new WeakMap<SleepRecord[], Map<string, Array<string | null>>>()
+const localHourFormatters = new Map<string, Intl.DateTimeFormat>()
+
+/** Read only the committed pointer, never an unselected but complete staging snapshot. */
+export async function loadCommittedProcessedData(root: string, snapshotId: string): Promise<ProcessedDataRuntime> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(snapshotId)) throw new Error('Invalid committed snapshot ID')
+  const key = `committed:${resolve(root)}`
+  const cached = runtimeCache.get(key)
+  if (cached?.snapshotId === snapshotId) return cached.runtime
+  const pendingKey = `${key}:${snapshotId}`
+  const pending = committedLoadPromises.get(pendingKey)
+  if (pending) return pending
+  const loading = readProcessedSnapshot(join(root, 'snapshots', snapshotId)).then(runtime => {
+    runtimeCache.set(key, { snapshotId, runtime })
+    return runtime
+  }).finally(() => committedLoadPromises.delete(pendingKey))
+  committedLoadPromises.set(pendingKey, loading)
+  return loading
+}
 
 export async function loadLatestProcessedData(
   processedDataRoot: string,
@@ -199,19 +222,20 @@ function getCachedRecordSleepDays(
   runtime: ProcessedDataRuntime,
   boundaryHour: number,
 ): Array<string | null> {
-  let byBoundary = recordSleepDayCache.get(runtime)
+  let byBoundary = recordSleepDayCache.get(runtime.records)
   if (!byBoundary) {
     byBoundary = new Map()
-    recordSleepDayCache.set(runtime, byBoundary)
+    recordSleepDayCache.set(runtime.records, byBoundary)
   }
 
-  const cached = byBoundary.get(boundaryHour)
+  const key = `${runtime.processingConfig.timeZone}:${boundaryHour}`
+  const cached = byBoundary.get(key)
   if (cached) return cached
 
   const sleepDays = runtime.records.map((record) =>
     getSleepDayKeyForRecord(record, runtime.processingConfig.timeZone, boundaryHour),
   )
-  byBoundary.set(boundaryHour, sleepDays)
+  byBoundary.set(key, sleepDays)
   return sleepDays
 }
 
@@ -243,11 +267,12 @@ export function getSleepDayKeyForRecord(
   const date = parseHealthDateInTimeZone(value, timeZone)
   if (!date) return null
   const localDate = formatDateInTimeZone(date, timeZone)
-  const localHour = Number(new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour: '2-digit',
-    hour12: false,
-  }).format(date)) % 24
+  let hourFormatter = localHourFormatters.get(timeZone)
+  if (!hourFormatter) {
+    hourFormatter = new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', hour12: false })
+    localHourFormatters.set(timeZone, hourFormatter)
+  }
+  const localHour = Number(hourFormatter.format(date)) % 24
   if (localHour >= boundaryHour) return localDate
 
   const previous = new Date(date.getTime())
@@ -443,6 +468,7 @@ function toWarnings(diagnostics: Record<string, unknown>): string[] {
   if (!Array.isArray(warnings)) return []
 
   return warnings.flatMap((value) => {
+    if (typeof value === 'string') return value.trim() ? [value] : []
     if (!value || typeof value !== 'object' || Array.isArray(value)) return []
     const record = value as Record<string, unknown>
     const code = optionalString(record.code)

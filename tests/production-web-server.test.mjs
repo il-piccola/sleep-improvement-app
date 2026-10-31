@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { createProductionWebServer } from '../scripts/production-web-server.mjs'
+import { createProductionWebServer, listenProductionWebServers } from '../scripts/production-web-server.mjs'
 
 const root = await mkdtemp(join(tmpdir(), 'sleep-compass-production-web-'))
 const distDir = join(root, 'dist')
@@ -62,4 +62,20 @@ test('does not serve private files or unknown assets', async () => {
   const head = await fetch(`${base}/assets/app.js`, { method: 'HEAD' })
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '')
+})
+
+test('localhost works via both loopback families without binding public interfaces', async () => {
+  const servers = await listenProductionWebServers({ distDir, apiPort: api.address().port, webPort: 0 })
+  try {
+    assert.deepEqual(servers.map(server => server.address().address), ['127.0.0.1', '::1'])
+    const port = servers[0].address().port
+    assert.equal(servers[1].address().port, port)
+    for (const host of ['127.0.0.1', '[::1]']) {
+      const response = await fetch(`http://${host}:${port}/api/healthz`)
+      assert.equal(response.status, 200)
+      assert.equal((await response.json()).path, '/api/healthz')
+    }
+  } finally {
+    await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))))
+  }
 })

@@ -31,6 +31,8 @@ $principal = New-ScheduledTaskPrincipal `
   -LogonType Interactive `
   -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet `
+  -Priority 4 `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) `
   -StartWhenAvailable `
   -RestartCount 999 `
   -RestartInterval (New-TimeSpan -Minutes 1)

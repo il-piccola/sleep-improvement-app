@@ -17,6 +17,8 @@ $action = New-ScheduledTaskAction -Execute $nodePath -Argument "`"$scriptPath`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet `
+  -Priority 4 `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) `
   -StartWhenAvailable `
   -RestartCount 999 `
   -RestartInterval (New-TimeSpan -Minutes 1)
