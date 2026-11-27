@@ -10,14 +10,15 @@ import { normalizeWithingsActivity } from '../../processor/withingsHealthCompari
 import { processCanonicalSleep } from '../../processor/canonicalSleep.ts'
 import { comparisonSnapshot } from '../../processor/withingsSnapshot.ts'
 import { withingsMetricAccumulator } from '../../processor/withingsMetrics.ts'
-import { publishProcessedSnapshot } from '../../processor/snapshot.ts'
+import { pruneWithingsSnapshots, publishWithingsSnapshot } from './snapshots.ts'
 import { DEFAULT_PROCESSOR_CONFIG, PROCESSOR_IDENTITY_POLICY_VERSION } from '../../processor/types.ts'
 
 export type Request = (path: string, params: Record<string, string>) => Promise<Record<string, unknown>>
 type Ref = { run: string; day: string; hash: string }
 type Day = { summary: Record<string, unknown>[]; detail: Record<string, unknown>; activity: Record<string, unknown> }
 export type SyncState = { version: 1; revision: string; account: string; from: string; days: Record<string, Ref>;
-  cursor: number; reconcileIndex: number; snapshot: string; contentHash: string; processedAt: string; latestMeasurementAt: string | null }
+  cursor: number; reconcileIndex: number; snapshot: string; contentHash: string; processedAt: string; latestMeasurementAt: string | null;
+  snapshotFingerprint?: string; previousSnapshot?: string }
 type Pending = { version: 1; id: string; base: string | null; account: string; from: string; days: string[];
   done: Record<string, Ref>; cursor: number; reconcileIndex: number; started: number }
 export class SyncError extends Error {
@@ -178,7 +179,11 @@ export async function syncOnce(options: { root: string; account: string; request
       await atomicJson(statusPath, { ...status, state: 'backfilling', pendingDays: remaining, lastFetchSuccessAt: new Date().toISOString() })
       return { committed: false, fetched, remaining }
     }
-    const days = { ...current?.days, ...pending.done }
+    const days = { ...current?.days }
+    for (const [day, ref] of Object.entries(pending.done)) {
+      // Identical raw data can keep its original provenance in the published snapshot.
+      if (days[day]?.hash !== ref.hash) days[day] = ref
+    }
     const inputs = [], activityInputs = [], models = new Map<string, Set<string>>()
     for (const [day, ref] of Object.entries(days).sort()) {
       const value = await readDay(root, ref)
@@ -223,16 +228,27 @@ export async function syncOnce(options: { root: string; account: string; request
     bundle.content.healthMetrics = metrics.finish(activity.records)
     const contentHash = digest({ records: normalized.records.map(r => ({ ...r, provenance: undefined })),
       pointsSha256, activity: activity.records })
-    const snapshot = await publishProcessedSnapshot({ processedDataRoot: join(root, 'processed'), content: bundle.content,
-      processingConfig: DEFAULT_PROCESSOR_CONFIG, identityPolicyVersion: PROCESSOR_IDENTITY_POLICY_VERSION, processorVersion: 'o16d-sync-v2' })
+    const snapshotInput = {
+      content: bundle.content,
+      processingConfig: DEFAULT_PROCESSOR_CONFIG,
+      identityPolicyVersion: PROCESSOR_IDENTITY_POLICY_VERSION,
+      processorVersion: 'o16d-sync-v2',
+    }
+    const snapshotFingerprint = digest({ contentHash, ...snapshotInput })
+    const { snapshot, previousSnapshot } = await publishWithingsSnapshot(
+      { processedDataRoot: join(root, 'processed'), ...snapshotInput }, pending.id, snapshotFingerprint, current,
+    )
     await checkpoint('snapshot-written')
     const state: SyncState = { version: 1, revision: pending.id, account, from, days, cursor: Math.min(pending.cursor, pending.started), reconcileIndex: pending.reconcileIndex,
-      snapshot: snapshot.snapshotId, contentHash, processedAt: new Date().toISOString(),
+      snapshot, previousSnapshot, snapshotFingerprint, contentHash, processedAt: new Date().toISOString(),
       latestMeasurementAt: normalized.records.map(r => r.end!).sort().at(-1) ?? null }
     await atomicJson(join(root, 'current.json'), state)
     await checkpoint('current-written')
     await rm(pendingPath)
+    const snapshotCleanupPending = await pruneWithingsSnapshots(root, snapshot, previousSnapshot)
+      .then(() => false, () => true)
     await atomicJson(statusPath, { ...status, state: 'ready', error: null, pendingDays: 0, lastFetchSuccessAt: state.processedAt,
+      snapshotCleanupPending,
       processedAt: state.processedAt, latestMeasurementAt: state.latestMeasurementAt, snapshot: state.snapshot,
       backfillRemainingDays: history.filter(day => !days[day]).length, contentChanged: current?.contentHash !== contentHash })
     return { committed: true, fetched, remaining: 0, contentChanged: current?.contentHash !== contentHash }
