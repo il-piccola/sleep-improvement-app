@@ -119,7 +119,9 @@ test('termination before pointer publication leaves old snapshot readable; next 
   await syncOnce(options(root, api.request))
   assert.equal(api.calls.length, 0)
   assert.notEqual((await syncState(root))!.contentHash, before.contentHash)
-  assert.deepEqual((await readdir(snapshots)).sort(), afterInterruption)
+  const current = (await syncState(root))!.snapshot
+  assert.ok(afterInterruption.includes(current))
+  assert.deepEqual(await readdir(snapshots), [current])
 }))
 
 test('termination after commit is recognized; stale pending cannot roll back current', async () => fixture(async (root, api) => {
@@ -129,65 +131,55 @@ test('termination after commit is recognized; stale pending cannot roll back cur
   assert.equal((await syncState(root))!.contentHash, committed.contentHash)
 }))
 
-test('retention keeps current, previous and audit references without pruning old-format snapshots', async () => fixture(async (root, api) => {
+test('retention keeps only the current Withings snapshot and preserves source and audit files', async () => fixture(async (root, api) => {
   const syncRoot = join(root, 'withings', 'sync')
   const snapshots = join(syncRoot, 'processed', 'snapshots')
-  let steps = 0
-  const request: Request = async (path, params) => {
-    const body = await api.request(path, params)
-    if (params.action !== 'getactivity') return body
-    return { activities: [{ date: params.startdateymd, timezone: 'Asia/Tokyo', steps, brand: 18 }] }
-  }
-  const publishChange = async () => {
-    steps++
-    await syncOnce(options(syncRoot, request))
-    return (await syncState(syncRoot))!.snapshot
-  }
-
-  const audited = await publishChange()
+  const legacySnapshots = join(root, 'legacy', 'snapshots')
+  await syncOnce(options(syncRoot, api.request))
+  const first = (await syncState(syncRoot))!
   const oldFormat = '20261024T010000Z-12345678'
   await mkdir(join(snapshots, oldFormat))
-  await writeFile(join(root, 'withings', 'selection-1.json'), JSON.stringify({ firstWithingsSnapshot: audited }))
-  const firstChange = await publishChange()
-  const previous = await publishChange()
-  const active = await publishChange()
-  assert.deepEqual((await readdir(snapshots)).sort(), [oldFormat, audited, previous, active].sort())
-  assert.notEqual(firstChange, previous)
-  const state = (await syncState(syncRoot))!
-  assert.equal(state.previousSnapshot, previous)
-  await validateCompletedSnapshot(join(snapshots, active))
-  await validateCompletedSnapshot(join(snapshots, previous))
+  await mkdir(join(legacySnapshots, oldFormat), { recursive: true })
+  const audit = join(root, 'withings', 'selection-1.json')
+  await writeFile(audit, JSON.stringify({ firstWithingsSnapshot: first.snapshot }))
 
-  // A damaged current version is rebuilt while the last valid previous version is retained.
-  await writeFile(join(snapshots, active, 'complete.json'), '{}')
-  await syncOnce(options(syncRoot, request))
-  const repaired = (await syncState(syncRoot))!
-  assert.notEqual(repaired.snapshot, active)
-  assert.equal(repaired.previousSnapshot, previous)
-  assert.deepEqual((await readdir(snapshots)).sort(), [oldFormat, audited, previous, repaired.snapshot].sort())
-}))
-
-test('an unreadable audit prevents pruning but does not mark a committed sync as failed', async () => fixture(async (root, api) => {
-  const syncRoot = join(root, 'withings', 'sync')
-  const snapshots = join(syncRoot, 'processed', 'snapshots')
-  const audit = join(root, 'withings', 'cutover-audit.json')
-  await syncOnce(options(syncRoot, api.request))
-  const first = (await syncState(syncRoot))!.snapshot
   api.versions.set(day, 10)
   await syncOnce(options(syncRoot, api.request))
-  await writeFile(audit, '{')
-  api.versions.delete(day)
+  const current = (await syncState(syncRoot))!
+  assert.notEqual(current.snapshot, first.snapshot)
+  assert.deepEqual(await readdir(snapshots), [current.snapshot])
+  await validateCompletedSnapshot(join(snapshots, current.snapshot))
+  assert.deepEqual(await readdir(legacySnapshots), [oldFormat])
+  assert.equal(JSON.parse(await readFile(audit, 'utf8')).firstWithingsSnapshot, first.snapshot)
+  await readFile(join(syncRoot, 'runs', first.days[day].run, `${day}.json`))
+
+  await writeFile(join(snapshots, current.snapshot, 'complete.json'), '{}')
   await syncOnce(options(syncRoot, api.request))
+  const repaired = (await syncState(syncRoot))!.snapshot
+  assert.notEqual(repaired, current.snapshot)
+  assert.deepEqual(await readdir(snapshots), [repaired])
+  await validateCompletedSnapshot(join(snapshots, repaired))
+}))
+
+test('a blocked cleanup does not fail the sync and is retried after the next commit', async () => fixture(async (root, api) => {
+  const syncRoot = join(root, 'withings', 'sync')
+  const snapshots = join(syncRoot, 'processed', 'snapshots')
+  await syncOnce(options(syncRoot, api.request))
+  const blockedPath = join(snapshots, '20261024T010000Z-12345678')
+  await writeFile(blockedPath, 'unexpected regular file')
+  api.versions.set(day, 10)
+  await syncOnce(options(syncRoot, api.request))
+  const current = (await syncState(syncRoot))!.snapshot
   const status = () => readFile(join(syncRoot, 'status.json'), 'utf8').then(text => JSON.parse(text))
   const incomplete = await status()
   assert.equal(incomplete.state, 'ready')
   assert.equal(incomplete.snapshotCleanupPending, true)
-  assert.ok((await readdir(snapshots)).includes(first))
+  assert.equal(await readFile(blockedPath, 'utf8'), 'unexpected regular file')
 
-  await writeFile(audit, '{}')
+  await rm(blockedPath)
   await syncOnce(options(syncRoot, api.request))
   assert.equal((await status()).snapshotCleanupPending, false)
-  assert.ok(!(await readdir(snapshots)).includes(first))
+  assert.deepEqual(await readdir(snapshots), [current])
 }))
 
 test('empty response cannot silently delete sleep; explicit reviewed day can be replaced', async () => fixture(async (root, api) => {

@@ -11,13 +11,28 @@ export async function loadSelectedData(legacyRoot: string, dataRoot: string): Pr
   if (!object(selection) || !['withings', 'apple_health'].includes(String(selection.provider))) throw new Error('Invalid data-source selection')
   if (selection.provider === 'apple_health') return loadLatestProcessedData(legacyRoot)
   const root = join(dataRoot, 'withings', 'sync')
-  const current = JSON.parse(await readFile(join(root, 'current.json'), 'utf8'))
-  if (current.version !== 1 || typeof current.snapshot !== 'string' || typeof current.from !== 'string' || typeof selection.from !== 'string' || current.from > selection.from) throw new Error('Withings coverage does not match selected history')
-  const runtime = await loadCommittedProcessedData(join(root, 'processed'), current.snapshot)
+  const currentPath = join(root, 'current.json')
+  const processedRoot = join(root, 'processed')
+  const snapshot = await readSelectedSnapshot(currentPath, selection.from)
+  const runtime = await loadCommittedProcessedData(processedRoot, snapshot).catch(async error => {
+    // The sync may have committed a new pointer and removed the old directory during this request.
+    const latest = await readSelectedSnapshot(currentPath, selection.from)
+    if (latest === snapshot) throw error
+    return loadCommittedProcessedData(processedRoot, latest)
+  })
   // This tiny, frequently replaced file must not keep a Windows read handle
   // queued behind other asynchronous filesystem work.
   const syncStatus = JSON.parse(readFileSync(join(root, 'status.json'), 'utf8'))
   return { ...runtime, provider: 'withings', syncStatus }
+}
+
+async function readSelectedSnapshot(currentPath: string, selectedFrom: unknown): Promise<string> {
+  const current: unknown = JSON.parse(await readFile(currentPath, 'utf8'))
+  if (!object(current) || current.version !== 1 || typeof current.snapshot !== 'string' ||
+      typeof current.from !== 'string' || typeof selectedFrom !== 'string' || current.from > selectedFrom) {
+    throw new Error('Withings coverage does not match selected history')
+  }
+  return current.snapshot
 }
 
 export function withingsRuntimeStatus(runtime: ProcessedDataRuntime, now = Date.now()) {

@@ -18,7 +18,7 @@ type Ref = { run: string; day: string; hash: string }
 type Day = { summary: Record<string, unknown>[]; detail: Record<string, unknown>; activity: Record<string, unknown> }
 export type SyncState = { version: 1; revision: string; account: string; from: string; days: Record<string, Ref>;
   cursor: number; reconcileIndex: number; snapshot: string; contentHash: string; processedAt: string; latestMeasurementAt: string | null;
-  snapshotFingerprint?: string; previousSnapshot?: string }
+  snapshotFingerprint?: string }
 type Pending = { version: 1; id: string; base: string | null; account: string; from: string; days: string[];
   done: Record<string, Ref>; cursor: number; reconcileIndex: number; started: number }
 export class SyncError extends Error {
@@ -235,17 +235,17 @@ export async function syncOnce(options: { root: string; account: string; request
       processorVersion: 'o16d-sync-v2',
     }
     const snapshotFingerprint = digest({ contentHash, ...snapshotInput })
-    const { snapshot, previousSnapshot } = await publishWithingsSnapshot(
+    const snapshot = await publishWithingsSnapshot(
       { processedDataRoot: join(root, 'processed'), ...snapshotInput }, pending.id, snapshotFingerprint, current,
     )
     await checkpoint('snapshot-written')
     const state: SyncState = { version: 1, revision: pending.id, account, from, days, cursor: Math.min(pending.cursor, pending.started), reconcileIndex: pending.reconcileIndex,
-      snapshot, previousSnapshot, snapshotFingerprint, contentHash, processedAt: new Date().toISOString(),
+      snapshot, snapshotFingerprint, contentHash, processedAt: new Date().toISOString(),
       latestMeasurementAt: normalized.records.map(r => r.end!).sort().at(-1) ?? null }
     await atomicJson(join(root, 'current.json'), state)
     await checkpoint('current-written')
     await rm(pendingPath)
-    const snapshotCleanupPending = await pruneWithingsSnapshots(root, snapshot, previousSnapshot)
+    const snapshotCleanupPending = await pruneWithingsSnapshots(root, snapshot)
       .then(() => false, () => true)
     await atomicJson(statusPath, { ...status, state: 'ready', error: null, pendingDays: 0, lastFetchSuccessAt: state.processedAt,
       snapshotCleanupPending,
