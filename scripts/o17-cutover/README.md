@@ -72,8 +72,13 @@ never secret values or health-data bodies.
   switches `current` atomically; rollback is refused.
   `display-snapshot-forced-command.mjs` resolves `current` once and streams a
   strict ustar of that directory; it accepts no client path and only the exact
-  `display-snapshot` request. yui `display-fetch` strict-extracts (no
-  absolute/`..`/duplicate/link/special/pax entries, count and byte limits,
+  `display-snapshot` request. A validated name ustar cannot split (a single
+  component over 100 characters, e.g. a 105-character generation ID) travels
+  as one pax extended header carrying exactly one canonical `path` record
+  before a fixed placeholder entry; nothing else about the subset widens.
+  yui `display-fetch` strict-extracts (no
+  absolute/`..`/duplicate/link/special/global-pax/GNU-longname entries, no
+  other pax keys or non-canonical records, count and byte limits,
   private staging), verifies record, pointer, manifest and every SHA-256,
   then lets `updateDisplay` re-verify and switch `active` atomically. Any
   failure leaves `active` where it was. Accuracy over size: the whole
@@ -104,8 +109,8 @@ preflight --expected-commit C [--expect-guard 0|1] [--expect-authorization none|
           [--expect-outbox empty|any] [--expect-secrets present|empty] [--expect-units stopped|any]
           [--launchd-label LABEL --launchd-domain DOMAIN] [--skip-drive]
           [--min-free-bytes N] [--runtime-manifest FILE]
-runtime-manifest [--lockfile P] [--artifact-root P] [--units a,b] [--plists a,b] [--env-file P]
-verify-runtime-manifest --runtime-manifest FILE
+runtime-manifest [--role collector|display-only] [--lockfile P] [--artifact-root P] [--units a,b] [--plists a,b] [--env-file P]
+verify-runtime-manifest --runtime-manifest FILE [--role collector|display-only]
 observe-collection | observe-drive | observe-display
 ```
 
@@ -117,11 +122,19 @@ manifest. Defaults describe the pre-cutover stage (guard 0, stopped units,
 empty outbox, no authorization, two 0600 secret files); later stages pass the
 `--expect-*` flags. An unresolved publish plan is never acceptable.
 
-The runtime manifest pins checkout absolute path, commit, lockfile hash, build
-artifacts, Node/rclone/age versions, unit/plist files (name drop-ins in
-`--units` too) and an allowlisted effective environment. It is generated on
-the machine that will run the code, saved by the operator, and re-verified in
-preflight; a configured commit string alone pins nothing.
+The runtime manifest pins role, checkout absolute path, commit, lockfile hash,
+build artifacts, Node/rclone/age versions, unit/plist files (name drop-ins in
+`--units` too) and an allowlisted effective environment. The role comes from
+`--role` or `SLEEP_COMPASS_ROLE` (absent means collector, unknown fails, a
+conflict fails); only an explicitly display-only machine may record rclone
+absent (`null`, and only when no rclone candidate exists at all), while age
+and Node are always required. Verification recomputes the role from the
+invocation, never from the manifest, so a role edit or a substituted absent
+rclone is a mismatch; pass the intended `--role` when verifying, including
+in preflight. Manifests generated before the role field fail verification
+and are regenerated. It is generated on the machine that will run the code,
+saved by the operator, and re-verified in preflight; a configured commit
+string alone pins nothing.
 
 Observation is three commands on purpose: collection (sync state/times,
 marker/pending, outbox/plan), Drive (remote pointer tuple), display (active
@@ -133,7 +146,12 @@ yui creates a dedicated Ed25519 key used for nothing else. nashiri has a
 dedicated OS user whose only access is the snapshot root: the root is setgid
 to a group that user and the publisher share, the publisher unit sets
 `SLEEP_COMPASS_DISPLAY_SNAPSHOT_GROUP_READABLE=1` (directories 2750, files
-0640; default is owner-only), and the collector, secrets and canon tree stay
+0640; default is owner-only). In that mode promotion takes the group from
+the snapshot root, sets group and mode explicitly on the root, every
+directory, copied file and `record.json` (copyFile alone preserves the
+source group), and verifies the whole tree -- an existing destination too,
+without silently repairing it -- before `current` moves. The collector,
+secrets and canon tree stay
 unreadable to that user. Tailnet ACL and a pinned SSH host key complete it.
 
 ```text
@@ -153,7 +171,8 @@ get a shell, forward a port, or read collector/secrets.
 
 The receiving side makes the age key in its 0700 secrets area; only the public
 recipient travels, its fingerprint checked over a trusted path. Encrypt
-streams tar of exactly `config.env` + `tokens.json` straight into age — no
+streams tar of exactly `config.env` + `tokens.json` (plain ustar only; an
+exact-allowed archive never carries a pax header) straight into age — no
 plaintext temporary on disk — to a new 0600 ciphertext and prints its SHA-256
 and size. That hash is checked over a path independent of the ciphertext.
 Decrypt verifies the hash before age runs, strict-extracts exactly the two

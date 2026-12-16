@@ -11,7 +11,7 @@ const values = new Set(('repo-dir data-dir secrets-dir outbox-dir tree-dir state
   'remote rclone python cutover-id publication generation-id manifest-sha256 code-commit expected-commit ' +
   'source-command-json host ssh key known-hosts timeout-ms max-bytes source output recipient recipient-file ' +
   'age input dest identity ciphertext-sha256 git systemctl launchctl launchd-label launchd-domain clock ' +
-  'min-free-bytes runtime-manifest lockfile artifact-root units plists env-file node current ' +
+  'min-free-bytes runtime-manifest lockfile artifact-root units plists env-file node current role ' +
   'expect-guard expect-authorization expect-outbox expect-secrets expect-units').split(' '))
 
 async function main([command, ...args]) {
