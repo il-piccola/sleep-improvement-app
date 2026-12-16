@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { lstat, readFile, readlink, readdir, statfs } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { pointerTuple, readPointer, walkFiles } from '../o17-canon/canon.mjs'
 import { LocalStorage } from '../o17-canon/storage.mjs'
@@ -33,6 +33,21 @@ const safeVersion = (output) => {
   if (!match) throw new CanonError('invalid-tool-version')
   return match[1]
 }
+// rclone is required everywhere except an explicitly display-only machine,
+// which may record it absent -- but only a truly missing command counts.
+// An existing candidate that fails to launch (missing interpreter or loader
+// also reports ENOENT), exits nonzero, or prints a bad version still fails.
+async function rcloneVersion(config, role) {
+  const command = config.rclone ?? 'rclone'
+  try { return safeVersion(await run(command, ['version'])) }
+  catch (error) {
+    if (role !== 'display-only' || error.code !== 'ENOENT') throw error
+    const candidates = command.includes('/') ? [command]
+      : (process.env.PATH ?? '/usr/bin:/bin').split(delimiter).map((dir) => `${dir || '.'}/${command}`)
+    for (const candidate of candidates) if (await stat(candidate)) throw error
+    return null
+  }
+}
 async function gitHead(config, opts) {
   const head = await run(opts.git ?? 'git', ['-C', config.repoDir, 'rev-parse', 'HEAD'])
   if (!commitPattern.test(head)) throw new CanonError('invalid-code-commit')
@@ -59,21 +74,39 @@ export async function runtimeManifest(config, opts, pins = {}) {
     pins.plistFiles?.map(({ path }) => path) ?? []
   const envFile = opts['env-file'] ?? pins.envFile ?? null
   const effective = { ...process.env }
+  const fileEnv = {}
   if (envFile) {
     for (const line of (await readFile(envFile, 'utf8')).split(/\r?\n/)) {
-      const match = /^\s*([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line)
-      if (match && allowedEnv.includes(match[1])) effective[match[1]] = match[2].trim()
+      const match = /^\s*([A-Z_][A-Z0-9_]*)\s*=(.*)$/.exec(line)
+      if (match && allowedEnv.includes(match[1])) {
+        // Same quote stripping as the server's env parser.
+        fileEnv[match[1]] = match[2].trim().replace(/^(["'])(.*)\1$/, '$2')
+        effective[match[1]] = fileEnv[match[1]]
+      }
     }
   }
   const effectiveEnv = Object.fromEntries(allowedEnv.filter((key) => effective[key] !== undefined)
     .map((key) => [key, effective[key]]))
+  // The role is pinned in the manifest and always recomputed from caller
+  // inputs only -- --role, the process environment, or an env file the
+  // caller named this time. An env file the manifest being verified points
+  // at never supplies the role, so a role edit or a substituted absent
+  // rclone shows as a mismatch. Conflicting or unknown roles fail; absent
+  // means collector, as in the server.
+  const roleSources = [opts.role, process.env.SLEEP_COMPASS_ROLE,
+    opts['env-file'] ? fileEnv.SLEEP_COMPASS_ROLE : undefined].filter((v) => v !== undefined)
+  if (new Set(roleSources).size > 1 ||
+      roleSources.some((v) => !['collector', 'display-only'].includes(v))) {
+    throw new CanonError('invalid-runtime-role')
+  }
+  const role = roleSources[0] ?? 'collector' 
   const [commit, buildArtifacts, unitFiles, plistFiles, node, rclone, age] = await Promise.all([
     gitHead(config, opts), fingerprints(artifactPaths), fingerprints(unitPaths), fingerprints(plistPaths),
-    run(opts.node ?? process.execPath, ['--version']), run(config.rclone ?? 'rclone', ['version']),
+    run(opts.node ?? process.execPath, ['--version']), rcloneVersion(config, role),
     run(opts.age ?? process.env.SLEEP_COMPASS_AGE ?? 'age', ['--version']),
   ])
-  return { checkout, commit, lockfile, lockfileSha256: (await fingerprints([lockfile]))[0].sha256,
-    artifactRoot, buildArtifacts, versions: { node: safeVersion(node), rclone: safeVersion(rclone), age: safeVersion(age) },
+  return { role, checkout, commit, lockfile, lockfileSha256: (await fingerprints([lockfile]))[0].sha256,
+    artifactRoot, buildArtifacts, versions: { node: safeVersion(node), rclone, age: safeVersion(age) },
     unitFiles, plistFiles, envFile, effectiveEnv }
 }
 

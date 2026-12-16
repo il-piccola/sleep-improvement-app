@@ -1,5 +1,8 @@
-// The transfer format is a small ustar subset. Modes and ownership are
-// assigned locally, and only validated regular files and directories enter staging.
+// The transfer format is a small ustar subset, plus one narrowly defined
+// pax path record for validated names ustar cannot split (a single path
+// component over 100 characters, e.g. a 105-character generation ID).
+// Modes and ownership are assigned locally, and only validated regular
+// files and directories enter staging.
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, open, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -19,41 +22,70 @@ const octal = (number, width) => {
   if (value.length >= width) throw invalid()
   return value.padStart(width - 1, '0') + '\0'
 }
-function header(name, size, directory) {
-  safeName(name)
-  let prefix = ''
-  if (name.length > 100) {
-    const split = name.lastIndexOf('/', 155)
-    if (split < 1 || name.length - split - 1 > 100) throw invalid()
-    prefix = name.slice(0, split)
-    name = name.slice(split + 1)
+// The one splitter behind both encoding and the extractor's
+// representability check: the rightmost slash at or before 155 gives the
+// shortest eligible suffix, so null means no ustar split exists.
+function ustarSplit(name) {
+  if (name.length <= 100) return { base: name, prefix: '' }
+  const split = name.lastIndexOf('/', 155)
+  if (split < 1 || name.length - split - 1 > 100) return null
+  return { base: name.slice(split + 1), prefix: name.slice(0, split) }
+}
+const PAX_HEADER = 'pax-header'
+const PAX_PATH = 'pax-path'
+// "<len> path=<name>\n" with len counting the whole record; a 256-character
+// name makes the longest record 266 bytes.
+function paxRecord(name) {
+  let length = name.length + 8
+  while (String(length).length + name.length + 7 !== length) {
+    length = String(length).length + name.length + 7
   }
+  return Buffer.from(`${length} path=${name}\n`, 'latin1')
+}
+function rawHeader(base, prefix, size, type, mode) {
   const block = Buffer.alloc(BLOCK)
-  block.write(name)
-  block.write(octal(directory ? 0o700 : 0o600, 8), 100)
+  block.write(base)
+  block.write(octal(mode, 8), 100)
   block.write(octal(0, 8), 108)
   block.write(octal(0, 8), 116)
   block.write(octal(size, 12), 124)
   block.write(octal(0, 12), 136)
   block.fill(32, 148, 156)
-  block.write(directory ? '5' : '0', 156)
+  block.write(type, 156)
   block.write('ustar\0' + '00', 257)
   block.write(prefix, 345)
   const checksum = block.reduce((sum, byte) => sum + byte, 0)
   block.write(octal(checksum, 7) + ' ', 148)
   return block
 }
-
+// Header blocks for one entry: plain ustar when it can hold the name,
+// otherwise one pax 'x' header carrying exactly the path record, then the
+// entry under a fixed placeholder name.
+function* header(name, size, directory) {
+  safeName(name)
+  const mode = directory ? 0o700 : 0o600
+  const type = directory ? '5' : '0'
+  const split = ustarSplit(name)
+  if (split) {
+    yield rawHeader(split.base, split.prefix, size, type, mode)
+    return
+  }
+  const record = paxRecord(name)
+  yield rawHeader(PAX_HEADER, '', record.length, 'x', 0o600)
+  yield record
+  if (padded(record.length)) yield zero.subarray(0, padded(record.length))
+  yield rawHeader(PAX_PATH, '', size, type, mode)
+}
 export async function* writeTar(root, names = null, prefix = '') {
   for (const name of (names ?? await readdir(join(root, prefix))).slice().sort()) {
     const relative = safeName(prefix ? `${prefix}/${name}` : name)
     const path = join(root, relative)
     const info = await lstat(path)
     if (info.isDirectory()) {
-      yield header(relative, 0, true)
+      yield* header(relative, 0, true)
       yield* writeTar(root, null, relative)
     } else if (info.isFile()) {
-      yield header(relative, info.size, false)
+      yield* header(relative, info.size, false)
       let length = 0
       for await (const chunk of createReadStream(path)) {
         length += chunk.length
@@ -91,7 +123,9 @@ function parseHeader(block) {
   const checksum = block.reduce((sum, byte, i) => sum + (i >= 148 && i < 156 ? 32 : byte), 0)
   if (checksum !== number(block.subarray(148, 156))) throw invalid()
   const type = block[156]
-  if (![0, 48, 53].includes(type)) throw invalid()
+  // Regular file, directory, or the one pax extended header. Global pax,
+  // GNU longname/longlink, links and special entries never enter.
+  if (![0, 48, 53, 120].includes(type)) throw invalid()
   const directory = type === 53
   const base = field(block.subarray(0, 100))
   const prefix = field(block.subarray(345, 500))
@@ -102,7 +136,7 @@ function parseHeader(block) {
       number(block.subarray(108, 116)) !== 0 || number(block.subarray(116, 124)) !== 0 ||
       number(block.subarray(136, 148)) !== 0) throw invalid()
   if (directory && size !== 0) throw invalid()
-  return { name, size, directory }
+  return { name, size, directory, pax: type === 120, base, prefix }
 }
 
 export async function extractTar(stream, root, { maxBytes = 8 * 1024 ** 3,
@@ -132,10 +166,12 @@ export async function extractTar(stream, root, { maxBytes = 8 * 1024 ** 3,
     return Buffer.concat(pieces)
   }
   const seen = new Set()
+  let pendingPath = null
   try {
     for (;;) {
       const block = await small(BLOCK)
       if (!block.some(Boolean)) {
+        if (pendingPath) throw invalid() // dangling pax header
         if ((await small(BLOCK)).some(Boolean)) throw invalid()
         let trailing = 0
         do {
@@ -146,7 +182,29 @@ export async function extractTar(stream, root, { maxBytes = 8 * 1024 ** 3,
         if (trailing % BLOCK) throw invalid()
         break
       }
-      const { name, size, directory } = parseHeader(block)
+      const entry = parseHeader(block)
+      if (entry.pax) {
+        // Exactly one canonical path record, only for a name ustar cannot
+        // hold, never in an exact-allowed archive (credentials stay plain
+        // ustar), and never twice in a row. Raw fields are compared, so a
+        // trailing-slash or prefix alias cannot pass as the fixed name.
+        if (pendingPath || allowed || entry.base !== PAX_HEADER || entry.prefix ||
+            entry.size > 266) throw invalid()
+        const body = await small(entry.size)
+        if ((await small(padded(entry.size))).some(Boolean)) throw invalid()
+        const match = /^([0-9]+) path=([^\n]+)\n$/.exec(body.toString('latin1'))
+        if (!match || Number(match[1]) !== entry.size) throw invalid()
+        pendingPath = safeName(match[2])
+        if (ustarSplit(pendingPath) || !paxRecord(pendingPath).equals(body)) throw invalid()
+        continue
+      }
+      const { size, directory } = entry
+      let { name } = entry
+      if (pendingPath) {
+        if (entry.base !== PAX_PATH || entry.prefix) throw invalid()
+        name = pendingPath
+        pendingPath = null
+      }
       if (seen.has(name) || (allowed && (directory || !allowed.includes(name)))) throw invalid()
       if (seen.size >= maxFiles || size > maxBytes) throw new CanonError('archive-limit')
       seen.add(name)
