@@ -1,0 +1,12 @@
+[Unit]
+Description=Sleep Compass collector sync every 10 minutes (O-17; do not enable in Phase 2)
+
+[Timer]
+OnCalendar=*:0/10
+AccuracySec=30s
+# Missed ticks are skipped, not replayed: the next scheduled tick syncs
+# everything since the cursor, so no catch-up burst is needed.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

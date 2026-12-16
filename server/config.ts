@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 
 export type HealthImportConfig = {
+  role?: 'collector' | 'display-only'
   watchDir: string
   watchEnabled: boolean
   startupScanEnabled: boolean
@@ -54,6 +55,8 @@ export function loadHealthImportConfig(
     ...fileEnv,
     ...env,
   }
+  const role = mergedEnv.SLEEP_COMPASS_ROLE ?? 'collector'
+  if (role !== 'collector' && role !== 'display-only') throw new Error('invalid-sleep-compass-role')
   const watchDir = resolve(
     getString(
       mergedEnv,
@@ -77,6 +80,7 @@ export function loadHealthImportConfig(
   }
 
   return {
+    role,
     watchDir,
     watchEnabled: getBoolean(
       mergedEnv,

@@ -6,15 +6,43 @@ export const CALLBACK = 'http://localhost:8788/withings/callback'
 export const SCOPES = ['user.activity', 'user.info']
 export type WithingsConfig = {
   clientId: string; clientSecret: string; redirectUri: string; port: number
-  secretsDir: string; rawDir: string
+  secretsDir: string; rawDir: string; dataDir: string
 }
 
-export function locations(cwd = process.cwd()) {
-  return { secretsDir: resolve(cwd, 'runtime-secrets/withings'), rawDir: resolve(cwd, 'server-data/withings/probe') }
+/**
+ * O-17: the collector's data root and Withings secrets directory can be
+ * named in the process environment, so the repo checkout no longer has to
+ * be the data directory.
+ *
+ *   HEALTH_IMPORT_DATA_DIR             the `server-data` equivalent. The
+ *                                      existing display/API variable
+ *                                      (server/config.ts), reused rather
+ *                                      than adding a second name for the
+ *                                      same directory: a display copy is
+ *                                      already addressed by pointing it at
+ *                                      <display>/active/server-data.
+ *   SLEEP_COMPASS_WITHINGS_SECRETS_DIR  Withings config/tokens directory.
+ *
+ * Process environment only, deliberately not `.env.local`: the sync script
+ * never read that file, and starting to would change what an existing
+ * install (yui) resolves to. With neither variable set the paths are
+ * exactly the historical cwd-relative ones.
+ */
+export function locations(cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env) {
+  const named = (key: string, fallback: string) => {
+    const value = env[key]?.trim()
+    return value ? resolve(cwd, value) : resolve(cwd, fallback)
+  }
+  const dataDir = named('HEALTH_IMPORT_DATA_DIR', 'server-data')
+  return {
+    dataDir,
+    secretsDir: named('SLEEP_COMPASS_WITHINGS_SECRETS_DIR', 'runtime-secrets/withings'),
+    rawDir: resolve(dataDir, 'withings/probe'),
+  }
 }
 
-export async function loadConfig(cwd = process.cwd()): Promise<WithingsConfig> {
-  const paths = locations(cwd)
+export async function loadConfig(cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env): Promise<WithingsConfig> {
+  const paths = locations(cwd, env)
   let settings: Record<string, string>
   try { settings = parse(await readFile(resolve(paths.secretsDir, 'config.env'))) }
   catch { throw new Error('Run npm run withings:setup and fill runtime-secrets/withings/config.env') }

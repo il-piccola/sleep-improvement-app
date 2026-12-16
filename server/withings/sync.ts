@@ -1,3 +1,5 @@
+import { SyncError } from './syncError.ts'
+export { SyncError } from './syncError.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readFile, rm, writeFile } from 'node:fs/promises'
@@ -21,10 +23,6 @@ export type SyncState = { version: 1; revision: string; account: string; from: s
   snapshotFingerprint?: string }
 type Pending = { version: 1; id: string; base: string | null; account: string; from: string; days: string[];
   done: Record<string, Ref>; cursor: number; reconcileIndex: number; started: number }
-export class SyncError extends Error {
-  readonly kind: string
-  constructor(kind: string) { super(kind); this.kind = kind }
-}
 const digest = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex')
 export const accountKey = (userid: string) => digest(['withings', userid])
 const shift = (date: string, n: number) => new Date(Date.parse(date) + n * 86400000).toISOString().slice(0, 10)

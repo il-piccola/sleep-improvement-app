@@ -3,6 +3,7 @@ import { createHealthExportWatcher } from './watchHealthExports.ts'
 import { publishLocalProcessedData } from './localProcessedData.ts'
 
 const config = loadHealthImportConfig()
+if (config.role === 'display-only') throw new Error('display-only')
 const watcher = createHealthExportWatcher(config, undefined, {
   onProcessedDataReady: async () => {
     await publishLocalProcessedData(config)

@@ -1,5 +1,4 @@
 import { createServer, type ServerResponse } from 'node:http'
-import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadHealthImportConfig } from './config.ts'
@@ -24,9 +23,11 @@ import {
 } from './rawDataStatus.ts'
 
 const config = loadHealthImportConfig()
+const displayOnly = config.role === 'display-only'
+if (displayOnly) config.startupScanEnabled = false
 const selectionPath = join(config.dataDir, 'withings', 'source-selection.json')
-const withingsAtStartup = existsSync(selectionPath) && JSON.parse(readFileSync(selectionPath, 'utf8')).provider === 'withings'
-if (withingsAtStartup) config.watchEnabled = false
+const withingsAtStartup = !displayOnly && existsSync(selectionPath) && JSON.parse(readFileSync(selectionPath, 'utf8')).provider === 'withings'
+if (displayOnly || withingsAtStartup) config.watchEnabled = false
 const loadLatestProcessedData = (root: string) => loadSelectedData(root, config.dataDir)
 let rawStatusCache: RawJsonFilesStatus | null = null
 let rawStatusError: string | null = null
@@ -56,10 +57,10 @@ if (config.watchEnabled) {
   }
 }
 
-const rawStatusTimer = withingsAtStartup ? null : setInterval(() => {
+const rawStatusTimer = displayOnly || withingsAtStartup ? null : setInterval(() => {
   void refreshRawStatus()
 }, 60_000)
-if (!withingsAtStartup) void refreshRawStatus()
+if (!displayOnly && !withingsAtStartup) void refreshRawStatus()
 
 const server = createServer(async (request, response) => {
   response.setHeader('Access-Control-Allow-Origin', '*')
@@ -231,12 +232,15 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && url.pathname === '/api/rescan') {
+      if (displayOnly) {
+        sendJson(response, { state: 'display-only', collector: 'nashiri', sync: 'periodic' }, 409)
+        return
+      }
       const selected = await loadLatestProcessedData(config.processedDataDir)
       if (selected?.provider === 'withings') {
-        const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/withings-sync.ts'], { cwd: process.cwd(), windowsHide: true, detached: true, stdio: 'ignore' })
-        child.on('error', () => { /* the next status poll still exposes the last successful sync */ })
-        child.unref()
-        sendJson(response, { provider: 'withings', state: 'sync-requested' }, 202)
+        // Acquisition belongs to the permitted collector runner alone; the
+        // API never spawns a sync, in any role.
+        sendJson(response, { provider: 'withings', state: 'collector-managed', sync: 'periodic' }, 409)
         return
       }
       const status = await watcher.rescan()
@@ -365,7 +369,7 @@ server.listen(config.serverPort, config.serverHost, () => {
   console.log(
     config.watchEnabled
       ? `Watching ${config.watchDir}`
-      : `Health export watcher disabled; standalone rescan remains available`,
+      : displayOnly ? 'Display-only mode' : 'Health export watcher disabled; standalone rescan remains available',
   )
 })
 
@@ -485,6 +489,7 @@ async function refreshRawStatus(): Promise<RawJsonFilesStatus> {
 }
 
 async function getRawStatus(): Promise<RawJsonFilesStatus> {
+  if (displayOnly) return { fileCount: 0, latestFileName: null, latestModifiedAt: null }
   return rawStatusCache ?? refreshRawStatus()
 }
 
