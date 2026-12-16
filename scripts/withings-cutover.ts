@@ -11,7 +11,9 @@ import type { SleepRecord } from '../src/types/sleep.ts'
 async function main() {
   const command = process.argv[2]
   if (!['--audit', '--activate', '--rollback'].includes(command) || process.argv.length !== 3) throw new Error('Use --audit, --activate, or --rollback')
-  const config = loadHealthImportConfig(), root = join(config.dataDir, 'withings'), syncRoot = join(root, 'sync')
+  const config = loadHealthImportConfig()
+  if (config.role === 'display-only') throw new Error('display-only')
+  const root = join(config.dataDir, 'withings'), syncRoot = join(root, 'sync')
   await privateDirectory(root)
   await withSyncLock(async () => {
     if (command === '--rollback') {

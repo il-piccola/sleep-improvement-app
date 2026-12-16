@@ -16,6 +16,7 @@ import { dateRange } from '../server/withings/probe.ts'
 import type { SleepRecord } from '../src/types/sleep.ts'
 
 async function main() {
+  if (loadHealthImportConfig().role === 'display-only') throw new Error('display-only')
   const args = process.argv.slice(2)
   if (args.length !== 6 || args[0] !== '--probe' || args[2] !== '--from' || args[4] !== '--to') throw new Error('Use --probe RUN_DIRECTORY --from YYYY-MM-DD --to YYYY-MM-DD')
   const days = dateRange(args[3], args[5])

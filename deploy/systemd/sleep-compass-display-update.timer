@@ -1,0 +1,11 @@
+[Unit]
+Description=Sleep Compass display update every 10 minutes (O-17; do not enable in Phase 2)
+
+[Timer]
+# Offset from the sync tick so a fresh generation is usually already up.
+OnCalendar=*:5/10
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

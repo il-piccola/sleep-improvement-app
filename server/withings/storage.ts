@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, chmod, lstat, open, readFile, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 const exec = promisify(execFile)
@@ -19,6 +19,12 @@ export async function privateDirectory(path: string): Promise<void> {
   } else await chmod(path, 0o700)
 }
 
+export async function syncDirectory(path: string): Promise<void> {
+  if (process.platform === 'win32') return
+  const directory = await open(path, 'r')
+  try { await directory.sync() } finally { await directory.close() }
+}
+
 export async function atomicJson(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
@@ -34,6 +40,7 @@ export async function atomicJson(path: string, value: unknown): Promise<void> {
         await new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt))
       }
     }
+    await syncDirectory(dirname(path))
   } finally { await rm(temporary, { force: true }) }
 }
 

@@ -5,7 +5,8 @@ import { rm } from 'node:fs/promises'
 import type { WithingsConfig } from './config.ts'
 import { SCOPES } from './config.ts'
 import { object, WithingsClient } from './client.ts'
-import { atomicJson, readJson } from './storage.ts'
+import { atomicJson, readJson, syncDirectory } from './storage.ts'
+import { refreshBoundary } from './refreshBoundary.ts'
 
 export type Tokens = { userid: string; accessToken: string; refreshToken: string; expiresAt: number; scope: string; savedAt: string }
 export function parseTokens(body: Record<string, unknown>, now = Date.now()): Tokens {
@@ -26,13 +27,19 @@ export async function loadTokens(config: Pick<WithingsConfig, 'secretsDir'>): Pr
     || typeof value.expiresAt !== 'number' || !Number.isFinite(value.expiresAt) || typeof value.savedAt !== 'string') throw new Error('Invalid token store')
   return value as Tokens
 }
-export async function refresh(config: WithingsConfig, client: WithingsClient, tokens: Tokens): Promise<Tokens> {
+export async function requestRefresh(config: WithingsConfig, client: WithingsClient, tokens: Tokens): Promise<Tokens> {
   const body = await client.request('/v2/oauth2', { action: 'requesttoken', grant_type: 'refresh_token',
     client_id: config.clientId, client_secret: config.clientSecret, refresh_token: tokens.refreshToken })
   const next = parseTokens(body)
   if (next.userid !== tokens.userid) throw new Error('Withings refresh user mismatch')
-  await atomicJson(join(config.secretsDir, 'tokens.json'), next)
   return next
+}
+
+export async function refresh(config: WithingsConfig, client: WithingsClient, tokens: Tokens): Promise<Tokens> {
+  // Same uncertainty marker as the collector: a lost response here must
+  // stop every later automatic refresh, not just the sync's.
+  return refreshBoundary(join(config.secretsDir, 'refresh-in-progress.json'),
+    join(config.secretsDir, 'tokens.json'), () => requestRefresh(config, client, tokens))
 }
 
 export async function connect(config: WithingsConfig, client: WithingsClient,
@@ -66,6 +73,7 @@ export async function connect(config: WithingsConfig, client: WithingsClient,
           client_id: config.clientId, client_secret: config.clientSecret, redirect_uri: config.redirectUri, code: codes[0] })
         await atomicJson(join(config.secretsDir, 'tokens.json'), parseTokens(body))
         await rm(join(config.secretsDir, 'refresh-in-progress.json'), { force: true })
+        await syncDirectory(config.secretsDir)
         res.end('Withingsに接続しました。このタブを閉じてください。'); finish()
       } catch { res.writeHead(502).end('Token exchange failed. Return to the terminal.'); finish(new Error('Withings token exchange or persistence failed; reconnect required')) }
     })

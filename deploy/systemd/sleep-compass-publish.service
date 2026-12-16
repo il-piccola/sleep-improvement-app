@@ -1,0 +1,48 @@
+[Unit]
+Description=Sleep Compass canon publish to Google Drive (O-17; disabled in Phase 2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=nashiri
+WorkingDirectory=/home/nashiri/sleep-compass/repo
+Environment=HOME=/home/nashiri
+Environment=PATH=/home/nashiri/sleep-compass/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=SLEEP_COMPASS_REPO_DIR=/home/nashiri/sleep-compass/repo
+Environment=HEALTH_IMPORT_DATA_DIR=/home/nashiri/sleep-compass/collector/server-data
+Environment=SLEEP_COMPASS_OUTBOX_DIR=/home/nashiri/sleep-compass/collector/outbox
+Environment=SLEEP_COMPASS_CANON_TREE_DIR=/home/nashiri/sleep-compass/collector/canon-tree
+Environment=SLEEP_COMPASS_DISPLAY_DIR=/home/nashiri/sleep-compass/display
+Environment=SLEEP_COMPASS_COLLECTOR_NAME=nashiri
+Environment="SLEEP_COMPASS_DRIVE_REMOTE=gdrive:Sleep Compass"
+# Phase 2 guard: 0 means the sync runner, the sync script itself and a
+# Drive deploy all refuse. Flipping this to 1 is the Phase 3 cutover,
+# done by drop-in only after that phase is permitted. See README.md.
+Environment=SLEEP_COMPASS_COLLECTOR_ENABLED=0
+Environment=SLEEP_COMPASS_DISPLAY_SNAPSHOT_DIR=/home/nashiri/sleep-compass/collector/display-snapshots
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RemoveIPC=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+# MemoryDenyWriteExecute is deliberately absent: Node's JIT needs it off.
+Environment=RCLONE_CONFIG=/home/nashiri/.config/rclone/rclone.conf
+ExecStart=/home/nashiri/sleep-compass/node/bin/node /home/nashiri/sleep-compass/repo/scripts/o17-collector.mjs publish
+# rclone config is writable too: a Drive token refresh rewrites it.
+ReadWritePaths=/home/nashiri/sleep-compass/collector /home/nashiri/.config/rclone
+InaccessiblePaths=-/home/nashiri/sleep-compass/secrets -/home/nashiri/sleep-compass/display
+TimeoutStartSec=30min

@@ -6,6 +6,7 @@ import { fetchPages, tokyoDate, SyncError } from '../server/withings/sync.ts'
 import { atomicJson, privateDirectory } from '../server/withings/storage.ts'
 
 async function main() {
+  if (process.env.SLEEP_COMPASS_COLLECTOR_ENABLED !== '1') throw new SyncError('collector-disabled')
   const config = await loadConfig()
   // Read-only inventory: no refresh or current-state writes, independent of the daily sync.
   {

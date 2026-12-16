@@ -27,6 +27,14 @@ async function main() {
     return
   }
   if (!['connect', 'probe', 'refresh'].includes(command)) throw new Error('Use setup, connect, status, refresh, or probe --from YYYY-MM-DD --to YYYY-MM-DD')
+  // Network commands are deliberate operator actions under the collector
+  // guard, never a side door around the cutover: guard 0 or absent refuses.
+  // Connect additionally needs an explicit reauthorization decision, since
+  // it replaces the token store and clears the refresh-uncertainty marker.
+  if (process.env.SLEEP_COMPASS_COLLECTOR_ENABLED !== '1') throw new Error('collector-disabled')
+  if (command === 'connect' && process.env.SLEEP_COMPASS_REAUTHORIZATION !== '1') {
+    throw new Error('reauthorization-not-authorized')
+  }
   const args = process.argv.slice(3)
   let from = '', to = ''
   if (command === 'probe') {
