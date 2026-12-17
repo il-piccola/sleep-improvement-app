@@ -26,10 +26,19 @@ RemoveIPC=true
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 MemoryDenyWriteExecute=true
-# Token file only (0600, sc-tunnel). No display data, no repo, no collector.
+# No InaccessiblePaths: ProtectHome=tmpfs already hides /home, /root and
+# /run/user, and listing unbound paths there fails namespace setup with
+# 226/NAMESPACE (proven on the machine, stage A). The binds below are the
+# ONLY /home content in this namespace; anything not bound does not exist
+# here, which stage B probes as ENOENT, not merely EACCES.
+# Token file only (0600, sc-tunnel). No display data, no release, no collector.
 BindReadOnlyPaths=/home/nashiri/sleep-compass/tunnel
-InaccessiblePaths=/home/nashiri/sleep-compass/secrets /home/nashiri/sleep-compass/collector /home/nashiri/sleep-compass/display /home/nashiri/sleep-compass/repo
-ExecStart=/usr/local/bin/cloudflared tunnel --protocol quic --no-autoupdate run --token-file /home/nashiri/sleep-compass/tunnel/token
+# Metrics/diagnostics listener pinned to one loopback port instead of
+# cloudflared's 20241-20245-then-random drift, in-depth diagnostics off,
+# and log level pinned to info (debug logs request headers). A taken
+# 20241 aborts startup loudly; stage D checks the port free before and
+# owned by this connector after. Flags verified against 2026.12.0.
+ExecStart=/usr/local/bin/cloudflared tunnel --protocol quic --no-autoupdate --metrics 127.0.0.1:20241 --loglevel info --management-diagnostics=false run --token-file /home/nashiri/sleep-compass/tunnel/token
 Restart=on-failure
 RestartSec=5s
 
