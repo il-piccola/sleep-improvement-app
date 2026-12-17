@@ -28,7 +28,25 @@ if (displayOnly) config.startupScanEnabled = false
 const selectionPath = join(config.dataDir, 'withings', 'source-selection.json')
 const withingsAtStartup = !displayOnly && existsSync(selectionPath) && JSON.parse(readFileSync(selectionPath, 'utf8')).provider === 'withings'
 if (displayOnly || withingsAtStartup) config.watchEnabled = false
-const loadLatestProcessedData = (root: string) => loadSelectedData(root, config.dataDir)
+// Display-only serves the promoted Withings display copy and nothing
+// else: no legacy store, no watch directory, no filesystem paths in a
+// response. Anything else is a fixed-code 503, checked in B against the
+// real screen. The collector role keeps every legacy path.
+const displayUnavailable = () =>
+  Object.assign(new Error('display-data-unavailable'), { code: 'display-data-unavailable' })
+const loadLatestProcessedData = async (root: string) => {
+  const processed = await loadSelectedData(root, config.dataDir, displayOnly)
+  if (displayOnly && processed?.provider !== 'withings') throw displayUnavailable()
+  return processed
+}
+// Cutover check only: when the operator sets a one-off boot identifier,
+// healthz echoes it with the caller's request identifier and logs that
+// pair (no body), so a public response can be matched to this process.
+// Unset -- the normal state -- nothing is added anywhere. Not a secret,
+// and not a permanent diagnostics API.
+const safeId = (value: unknown) =>
+  typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) ? value : null
+const bootId = safeId(process.env.SLEEP_COMPASS_BOOT_ID)
 let rawStatusCache: RawJsonFilesStatus | null = null
 let rawStatusError: string | null = null
 let publicationPromise: Promise<unknown> | null = null
@@ -78,6 +96,11 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'GET' && (url.pathname === '/api/health' || url.pathname === '/api/healthz')) {
       const health = await buildRuntimeHealth()
+      if (bootId) {
+        const requestId = safeId(request.headers['x-sleep-compass-request-id'])
+        console.error(JSON.stringify({ event: 'cutover-check', bootId, requestId }))
+        Object.assign(health, { bootId, requestId })
+      }
       sendJson(response, health, health.status === 'healthy' ? 200 : 503)
       return
     }
@@ -354,6 +377,14 @@ const server = createServer(async (request, response) => {
 
     sendJson(response, { error: 'Not found' }, 404)
   } catch (error) {
+    // Display-only error bodies are fixed codes: an exception message can
+    // carry a filesystem path or data fragment.
+    if (displayOnly) {
+      const unavailable = (error as { code?: unknown })?.code === 'display-data-unavailable'
+      sendJson(response, { error: unavailable ? 'display-data-unavailable' : 'display-error' },
+        unavailable ? 503 : 500)
+      return
+    }
     sendJson(
       response,
       {

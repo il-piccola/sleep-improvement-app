@@ -1,0 +1,37 @@
+[Unit]
+Description=Sleep Compass Cloudflare Tunnel connector (O-17 template, do not enable yet)
+After=network-online.target sleep-compass-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sc-tunnel
+Environment=HOME=/nonexistent
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RemoveIPC=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=true
+# Token file only (0600, sc-tunnel). No display data, no repo, no collector.
+BindReadOnlyPaths=/home/nashiri/sleep-compass/tunnel
+InaccessiblePaths=/home/nashiri/sleep-compass/secrets /home/nashiri/sleep-compass/collector /home/nashiri/sleep-compass/display /home/nashiri/sleep-compass/repo
+ExecStart=/usr/local/bin/cloudflared tunnel --protocol quic --no-autoupdate run --token-file /home/nashiri/sleep-compass/tunnel/token
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -452,6 +452,62 @@ async function executeSyncScript(config, claim) {
  * design makes a generation when content changes, not every ten minutes --
  * but its freshness is recorded for the publish runner's status-only path.
  */
+
+/**
+ * Sync monitoring ledger (stateDir/sync-monitor.json): last attempt, last
+ * success and the consecutive failure count, so a publish success can
+ * never be read as a collection success. The sync script's own status
+ * carries attempt/success times but no failure count, and a failed sync
+ * used to publish nothing at all. Pre-flight refusals (plan recovery,
+ * outbox full, authorization) are not sync attempts and are not counted.
+ */
+const monitorPath = (config) => join(config.stateDir, 'sync-monitor.json')
+async function recordMonitor(config, patch, now) {
+  const old = await optionalJson(monitorPath(config), 'sync-monitor').catch(() => null) ?? {}
+  const monitor = {
+    lastAttemptAt: isTime(old.lastAttemptAt) ? old.lastAttemptAt : null,
+    lastSuccessAt: isTime(old.lastSuccessAt) ? old.lastSuccessAt : null,
+    consecutiveFailures: Number.isSafeInteger(old.consecutiveFailures) && old.consecutiveFailures >= 0
+      ? old.consecutiveFailures : 0,
+    lastErrorCode: typeof old.lastErrorCode === 'string' ? old.lastErrorCode : null,
+    ...patch(old),
+  }
+  await writeJsonAtomic(monitorPath(config), { version: 1, ...monitor, updatedAt: now })
+  return monitor
+}
+
+/**
+ * A failed sync reaches the canon only as a status-only update, and only
+ * when it cannot step on unpublished work: no queued bundle, no existing
+ * status-latest, and the canon tree pointer already holds exactly the
+ * committed current. Otherwise the failure stays in the monitor ledger
+ * and the next tick (after the pending success publishes) delivers it.
+ * Best effort by design: recording the failure must never replace the
+ * sync error itself.
+ */
+async function recordSyncFailure(config, codeCommit, monitor, capturedAt) {
+  try {
+    if ((await listOutboxEntries(config)).length ||
+        await statOrNull(join(config.outboxDir, 'status-latest.json'))) return false
+    const sync = syncDir(config)
+    const c = checkCurrent((await readJsonFile(join(sync, 'current.json'), 'current.json')).value)
+    const status = (await readJsonFile(join(sync, 'status.json'), 'status.json')).value
+    if (status.snapshot !== undefined && status.snapshot !== null && status.snapshot !== c.snapshot) return false
+    const pointer = await readPointer(new LocalStorage(config.canonTreeDir))
+    if (!pointer || pointer.contentHash !== c.contentHash || pointer.snapshotId !== c.snapshot) return false
+    await writeJsonAtomic(join(config.outboxDir, 'status-latest.json'), {
+      version: 1, revision: c.revision, contentHash: c.contentHash,
+      snapshotId: c.snapshot, processedAt: c.processedAt, capturedAt,
+      collector: config.collector, codeCommit,
+      // The sync may have died before writing its own failure status; a
+      // failure is never delivered as the previous ready.
+      sync: { ...status, state: 'retry-needed', error: status.error ?? monitor.lastErrorCode,
+        lastAttemptAt: monitor.lastAttemptAt, o17Monitor: monitor },
+    })
+    return true
+  } catch { return false }
+}
+
 export async function runSync(config, deps = {}) {
   if (!config.enabled) throw new CanonError('collector-disabled')
   const codeCommit = await resolveCodeCommit(config, deps)
@@ -469,12 +525,29 @@ export async function runSync(config, deps = {}) {
       throw new CanonError('outbox-full', `${outboxBytes} + ${reserve} > ${config.outboxMaxBytes}`)
     }
     const claim = await authorizeSync(config, codeCommit, deps)
+    const attemptAt = deps.now?.() ?? new Date().toISOString()
+    await recordMonitor(config, () => ({ lastAttemptAt: attemptAt }), attemptAt).catch(() => null) // ledger never blocks a sync
     let result
     try { result = await (deps.executeSync ?? executeSyncScript)(config, claim) }
+    catch (error) {
+      const at = deps.now?.() ?? new Date().toISOString()
+      const monitor = await recordMonitor(config, (old) => ({
+        lastAttemptAt: attemptAt,
+        consecutiveFailures: (Number.isSafeInteger(old.consecutiveFailures) ? old.consecutiveFailures : 0) + 1,
+        lastErrorCode: error instanceof CanonError ? error.code : 'sync-failed',
+      }), at).catch(() => null)
+      if (monitor) await recordSyncFailure(config, codeCommit, monitor, at)
+      throw error
+    }
     finally {
       await durableRemove(claim.path)
       await durableRemove(`${claim.path}.taken`)
     }
+    const successAt = deps.now?.() ?? new Date().toISOString()
+    const monitor = await recordMonitor(config, () => ({
+      lastAttemptAt: attemptAt, lastSuccessAt: successAt,
+      consecutiveFailures: 0, lastErrorCode: null,
+    }), successAt).catch(() => null)
     if (!result.committed) {
       return { command: 'sync', ...result, bundleCreated: false,
         reason: 'not-committed', outboxBytes }
@@ -490,7 +563,7 @@ export async function runSync(config, deps = {}) {
     await writeJsonAtomic(join(config.outboxDir, 'status-latest.json'), {
       version: 1, revision: c.revision, contentHash: c.contentHash,
       snapshotId: c.snapshot, processedAt: c.processedAt, capturedAt,
-      collector: config.collector, codeCommit, sync: state.status.value,
+      collector: config.collector, codeCommit, sync: { ...state.status.value, ...(monitor ? { o17Monitor: monitor } : {}) },
     })
     const entries = await listOutboxEntries(config)
     // The fetched canon tree is the last reference: a collector restored

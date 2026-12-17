@@ -1,0 +1,48 @@
+[Unit]
+Description=Sleep Compass display update from the promoted snapshot (O-17 template, do not enable yet)
+After=network.target
+
+[Service]
+Type=oneshot
+User=sc-updater
+SupplementaryGroups=sc-snapshot
+WorkingDirectory=/home/nashiri/sleep-compass/repo
+Environment=HOME=/nonexistent
+Environment=PATH=/home/nashiri/sleep-compass/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=SLEEP_COMPASS_DISPLAY_SNAPSHOT_DIR=/run/sleep-compass/snapshots
+Environment=SLEEP_COMPASS_DISPLAY_DIR=/home/nashiri/sleep-compass/display
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RemoveIPC=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+# MemoryDenyWriteExecute is deliberately absent: Node's JIT needs it off.
+# The snapshot root alone, read-only, at a path outside the collector
+# tree: the collector work area and secrets are never visible here.
+BindReadOnlyPaths=/home/nashiri/sleep-compass/collector/display-snapshots:/run/sleep-compass/snapshots
+BindReadOnlyPaths=/home/nashiri/sleep-compass/repo /home/nashiri/sleep-compass/node
+# BindPaths, not ReadWritePaths: ProtectHome=tmpfs hides /home, and only
+# a bind exposes the host directory again.
+BindPaths=/home/nashiri/sleep-compass/display
+InaccessiblePaths=/home/nashiri/sleep-compass/secrets /home/nashiri/sleep-compass/collector
+ExecStart=/home/nashiri/sleep-compass/node/bin/node /home/nashiri/sleep-compass/repo/scripts/o17-display.mjs update
+TimeoutStartSec=10min
+
+[Install]
+# Boot reconciliation: the same oneshot runs once at boot. The API only
+# orders after it, so a failed reconciliation still serves the last
+# verified active.
+WantedBy=multi-user.target
