@@ -6,11 +6,11 @@ After=network.target
 Type=oneshot
 User=sc-updater
 SupplementaryGroups=sc-snapshot
-WorkingDirectory=/home/nashiri/sleep-compass/repo
+WorkingDirectory=/home/nashiri/sleep-compass/display-releases/__COMMIT__/repo
 Environment=HOME=/nonexistent
-Environment=PATH=/home/nashiri/sleep-compass/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/home/nashiri/sleep-compass/display-releases/__COMMIT__/node/bin:/usr/local/bin:/usr/bin:/bin
 Environment=SLEEP_COMPASS_DISPLAY_SNAPSHOT_DIR=/run/sleep-compass/snapshots
-Environment=SLEEP_COMPASS_DISPLAY_DIR=/home/nashiri/sleep-compass/display
+Environment=SLEEP_COMPASS_DISPLAY_DIR=/home/nashiri/sleep-compass/display-data
 UMask=0027
 NoNewPrivileges=true
 ProtectSystem=strict
@@ -24,21 +24,34 @@ ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
 LockPersonality=true
-RestrictSUIDSGID=true
+# false here only: the updater chmods the display root and every
+# generation directory to 2750 itself, and RestrictSUIDSGID=true rejects
+# that (proven on the machine, stage A; the collector publish drop-in is
+# false for the same reason). NoNewPrivileges stays on, the capability
+# set stays empty, and API/Web/Tunnel keep RestrictSUIDSGID=true.
+RestrictSUIDSGID=false
 RestrictRealtime=true
 RemoveIPC=true
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 # MemoryDenyWriteExecute is deliberately absent: Node's JIT needs it off.
+# No InaccessiblePaths: ProtectHome=tmpfs already hides /home, /root and
+# /run/user, and listing unbound paths there fails namespace setup with
+# 226/NAMESPACE (proven on the machine, stage A). The binds below are the
+# ONLY /home content in this namespace; anything not bound does not exist
+# here, which stage B probes as ENOENT, not merely EACCES.
 # The snapshot root alone, read-only, at a path outside the collector
 # tree: the collector work area and secrets are never visible here.
 BindReadOnlyPaths=/home/nashiri/sleep-compass/collector/display-snapshots:/run/sleep-compass/snapshots
-BindReadOnlyPaths=/home/nashiri/sleep-compass/repo /home/nashiri/sleep-compass/node
+# The pinned display release (own repo export + own Node), never the
+# collector checkout. __COMMIT__ is substituted at install; see README.
+BindReadOnlyPaths=/home/nashiri/sleep-compass/display-releases/__COMMIT__
 # BindPaths, not ReadWritePaths: ProtectHome=tmpfs hides /home, and only
-# a bind exposes the host directory again.
-BindPaths=/home/nashiri/sleep-compass/display
-InaccessiblePaths=/home/nashiri/sleep-compass/secrets /home/nashiri/sleep-compass/collector
-ExecStart=/home/nashiri/sleep-compass/node/bin/node /home/nashiri/sleep-compass/repo/scripts/o17-display.mjs update
+# a bind exposes the host directory again. display-data is the new root
+# sc-updater owns; the stale old display/ is never bound anywhere.
+BindPaths=/home/nashiri/sleep-compass/display-data
+NoExecPaths=/home/nashiri/sleep-compass/display-data /run/sleep-compass/snapshots
+ExecStart=/home/nashiri/sleep-compass/display-releases/__COMMIT__/node/bin/node /home/nashiri/sleep-compass/display-releases/__COMMIT__/repo/scripts/o17-display.mjs update
 TimeoutStartSec=10min
 
 [Install]
