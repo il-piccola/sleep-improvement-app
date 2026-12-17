@@ -35,7 +35,7 @@
     "test:withings-sync": "tsx --test tests/withings-sync.test.ts",
     "withings:cutover": "tsx scripts/withings-cutover.ts",
     "test:withings-runtime": "tsx --test tests/withings-runtime-status.test.ts",
-    "test:o17": "node --test tests/o17-canon.test.mjs tests/o17-collector.test.mjs tests/o17-cutover.test.mjs tests/o17-cutover-runtime.test.mjs tests/o17-sol-regressions.test.mjs && python3 tests/o17-rclone-transport.test.py && tsx --test tests/o17-collector-sync.test.ts tests/o17-display-only.test.ts tests/o17-refresh-boundary.test.ts"
+    "test:o17": "node --test tests/o17-canon.test.mjs tests/o17-collector.test.mjs tests/o17-cutover.test.mjs tests/o17-cutover-runtime.test.mjs tests/o17-sol-regressions.test.mjs tests/o17-display.test.mjs && python3 tests/o17-rclone-transport.test.py && tsx --test tests/o17-collector-sync.test.ts tests/o17-display-only.test.ts tests/o17-refresh-boundary.test.ts tests/o17-display-api.test.ts"
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^8.2.0",

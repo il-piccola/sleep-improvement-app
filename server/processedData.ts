@@ -87,6 +87,10 @@ export async function loadCommittedProcessedData(root: string, snapshotId: strin
   if (pending) return pending
   const loading = readProcessedSnapshot(join(root, 'snapshots', snapshotId)).then(runtime => {
     runtimeCache.set(key, { snapshotId, runtime })
+    // A display request pins its generation directory, so committed keys
+    // accumulate one per generation; keep only the newest few.
+    const committed = [...runtimeCache.keys()].filter(k => k.startsWith('committed:'))
+    for (const stale of committed.slice(0, Math.max(0, committed.length - 4))) runtimeCache.delete(stale)
     return runtime
   }).finally(() => committedLoadPromises.delete(pendingKey))
   committedLoadPromises.set(pendingKey, loading)

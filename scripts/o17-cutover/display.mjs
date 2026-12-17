@@ -41,7 +41,7 @@ async function inspectGraph(root) {
   return { ...pointerTuple(pointer), pointerSha256: sha256(bytes), files }
 }
 
-async function verifySnapshot(path) {
+export async function verifySnapshot(path) {
   const record = parseJsonObject(await readFile(join(path, 'record.json')), 'invalid-snapshot-record')
   const verified = await inspectGraph(path)
   if (!isTime(record.promotedAt) || Object.keys(verified).some((key) =>

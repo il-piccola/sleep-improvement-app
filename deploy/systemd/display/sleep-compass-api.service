@@ -1,0 +1,47 @@
+[Unit]
+Description=Sleep Compass display-only API (O-17 template, do not enable yet)
+After=network.target sleep-compass-display-updater.service
+
+[Service]
+Type=simple
+User=sc-api
+WorkingDirectory=/home/nashiri/sleep-compass/repo
+Environment=HOME=/nonexistent
+Environment=PATH=/home/nashiri/sleep-compass/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=SLEEP_COMPASS_ROLE=display-only
+Environment=SLEEP_COMPASS_COLLECTOR_ENABLED=0
+Environment=HEALTH_IMPORT_DATA_DIR=/home/nashiri/sleep-compass/display/active/server-data
+Environment=HEALTH_IMPORT_SERVER_PORT=8788
+Environment=HEALTH_IMPORT_WATCH_ENABLED=0
+Environment=HEALTH_IMPORT_STARTUP_SCAN_ENABLED=0
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RemoveIPC=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+# MemoryDenyWriteExecute is deliberately absent: Node's JIT needs it off.
+# The stable display parent, read-only -- never the resolved generation,
+# which would pin this process to the generation active at start.
+BindReadOnlyPaths=/home/nashiri/sleep-compass/display /home/nashiri/sleep-compass/repo /home/nashiri/sleep-compass/node
+InaccessiblePaths=/home/nashiri/sleep-compass/secrets /home/nashiri/sleep-compass/collector
+IPAddressDeny=any
+IPAddressAllow=localhost
+ExecStart=/home/nashiri/sleep-compass/node/bin/node --import tsx /home/nashiri/sleep-compass/repo/server/server.ts
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

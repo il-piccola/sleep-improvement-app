@@ -1,15 +1,21 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadCommittedProcessedData, loadLatestProcessedData, type ProcessedDataRuntime } from '../processedData.ts'
 import { object } from './client.ts'
 
-export async function loadSelectedData(legacyRoot: string, dataRoot: string): Promise<ProcessedDataRuntime | null> {
+export async function loadSelectedData(legacyRoot: string, dataRoot: string, displayOnly = false): Promise<ProcessedDataRuntime | null> {
+  // Pin one generation for the whole request: the display data root is
+  // reached through the `active` symlink, and resolving it once here
+  // means selection, current, snapshot and status all come from the same
+  // immutable directory even if the updater switches active mid-request.
+  // A plain collector directory resolves to itself.
+  dataRoot = await realpath(dataRoot).catch(() => dataRoot)
   let selection: unknown
   try { selection = JSON.parse(await readFile(join(dataRoot, 'withings', 'source-selection.json'), 'utf8')) }
-  catch (e) { if (object(e) && e.code === 'ENOENT') return loadLatestProcessedData(legacyRoot); throw e }
+  catch (e) { if (object(e) && e.code === 'ENOENT') return displayOnly ? null : loadLatestProcessedData(legacyRoot); throw e }
   if (!object(selection) || !['withings', 'apple_health'].includes(String(selection.provider))) throw new Error('Invalid data-source selection')
-  if (selection.provider === 'apple_health') return loadLatestProcessedData(legacyRoot)
+  if (selection.provider === 'apple_health') return displayOnly ? null : loadLatestProcessedData(legacyRoot)
   const root = join(dataRoot, 'withings', 'sync')
   const currentPath = join(root, 'current.json')
   const processedRoot = join(root, 'processed')

@@ -1,0 +1,12 @@
+[Unit]
+Description=Sleep Compass display reconciliation every 15 minutes (O-17 template, do not enable yet)
+
+[Timer]
+# Insurance only: the normal chain is publish OnSuccess (a B-stage
+# drop-in on the publish unit) plus the updater's end-of-run recheck.
+OnCalendar=*:2/15
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
