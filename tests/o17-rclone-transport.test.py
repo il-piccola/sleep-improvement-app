@@ -346,6 +346,11 @@ class RcloneTransportTest(unittest.TestCase):
         readback = self.run_transport("read-pointer", "--remote", REMOTE)
         self.assertEqual(readback["pointer"]["statusRevision"], 2)
         self.assertEqual(readback["pointer"]["pointerSha256"], hashlib.sha256(planned[POINTER]).hexdigest())
+        # Only the new status body is read back; existing immutables are
+        # proven by the listing size+MD5, never cat-ed one by one.
+        cats = [c[1] for c in self.invocations() if c[0] == "cat"]
+        self.assertEqual(summary["immutableBodiesReadBack"], 1)
+        self.assertTrue(all("/statuses/" in c or c.endswith(POINTER) for c in cats), cats)
         self.clear_log()
         failure = self.deploy(tree, old, expect=1)
         self.assertEqual(failure["error"], "unexpected-remote-pointer")
@@ -449,5 +454,23 @@ class RcloneTransportTest(unittest.TestCase):
         self.assertEqual(unguarded["error"], "collector-disabled")
 
 
+    def test_recovery_with_all_immutables_present_cats_no_immutable_body(self):
+        # Killed after upload, before pointer: rerun sees every immutable
+        # as existing. Listing MD5 must still pass, no body is cat-ed, and
+        # the pointer lands with its own read-back.
+        tree, files = self.make_tree()
+        for rel, data in files.items():
+            if rel == POINTER:
+                continue
+            path = self.remote_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        summary = self.deploy(tree)
+        self.assertEqual(summary["immutableBodiesReadBack"], 0)
+        cats = [c[1] for c in self.invocations() if c[0] == "cat"]
+        self.assertTrue(all(c.endswith(POINTER) for c in cats), cats)
+        self.assertEqual((self.remote_dir / POINTER).read_bytes(), files[POINTER])
+
 if __name__ == "__main__":
     unittest.main()
+

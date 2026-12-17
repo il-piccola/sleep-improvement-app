@@ -343,6 +343,13 @@ def deploy(rclone, tree, remote, plan_path):
     check_transition(remote_pointer, local)
     by_path = verify_immutable(immutable, existing or [], require_all=False)
     already = sum(1 for path in immutable if path in by_path)
+    # Paths absent now are the only immutables whose bodies this deploy
+    # writes. Everything else is already proven by the listing's size and
+    # Drive MD5, and the collector's post-deploy whole-canon fetch verifies
+    # every SHA-256 before promotion or plan removal. Cat-ing all bodies
+    # one by one here took hour-scale at real size (765 files) and would
+    # time out every periodic publish.
+    written = [path for path in immutable if path not in by_path]
 
     # Copy only the pinned graph. A crash can leave unreferenced files in
     # the tree and legacy mutable status is deliberately outside the graph.
@@ -357,7 +364,8 @@ def deploy(rclone, tree, remote, plan_path):
     if listed is None:
         raise TransportError("remote-missing")
     by_path = verify_immutable(immutable, listed, require_all=True)
-    for path, file in immutable.items():
+    for path in written:
+        file = immutable[path]
         if cat_hash(rclone, remote_join(remote, path)) != (file["bytes"], file["sha256"]):
             raise TransportError("immutable-mismatch", path)
 
@@ -396,6 +404,7 @@ def deploy(rclone, tree, remote, plan_path):
         "immutableFiles": len(immutable),
         "immutableBytes": sum(f["bytes"] for f in immutable.values()),
         "immutableAlreadyPresent": already,
+        "immutableBodiesReadBack": len(written),
         "remoteFilesAfterImmutable": sum(1 for e in listed if not e["IsDir"]),
         "files": len(files), "bytes": sum(f["bytes"] for f in files.values()),
         "manifest": manifest, "pointer": pointer_summary, "status": status_summary,
